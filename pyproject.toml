@@ -4,7 +4,7 @@ version = "2.0.0"
 description = "One dashboard to manage a homelab: OS updates across Proxmox, Incus and plain hosts."
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.110",
+  "fastapi>=0.165.1",
   "uvicorn[standard]>=0.55.0",  # 0.31 added CIDR ranges in forwarded_allow_ips
   "httpx>=0.27",
   "asyncssh>=2.14",
