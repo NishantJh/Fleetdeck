@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.17.6"]
+dev = ["pytest>=9.2.0", "pytest-asyncio>=0.23", "ruff>=0.17.6"]
 
 [build-system]
 requires = ["setuptools>=84.2.1"]
