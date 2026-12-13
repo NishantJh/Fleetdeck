@@ -1,30 +1,40 @@
 name: Dependabot auto-merge
 # Merges Dependabot patch-level updates once the CI test and image checks have passed.
 # Minor and major updates are left for the owner. No code from the pull request is checked out or run here.
-# Uses only the GitHub API through python3, so it does not depend on any third-party action being allowed.
+# GitHub blocks pull_request_target by default, so this listens for the CI and Image runs instead;
+# the job then only talks to the GitHub API through python3, so no third-party action is needed.
 on:
-  pull_request_target:
+  workflow_run:
+    workflows: ["CI", "Image"]
+    types: [completed]
 permissions:
   contents: write
   pull-requests: write
   checks: read
+concurrency:
+  # CI and Image both finish for the same commit; run one at a time and let the second see the result.
+  group: dependabot-automerge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 jobs:
   automerge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: |
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: [self-hosted, vm]
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - name: Merge a patch update once test and image pass
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           python3 - <<'PY'
-          import json, os, sys, time, urllib.error, urllib.request
+          import json, os, sys, urllib.error, urllib.request
 
-          repo, pr, sha = os.environ["REPO"], os.environ["PR"], os.environ["SHA"]
+          repo, sha = os.environ["REPO"], os.environ["SHA"]
+          pr = os.environ.get("PR") or ""
           needed = ("test", "image")
 
 
@@ -42,20 +52,39 @@ jobs:
                   return json.load(resp)
 
 
+          if not pr:
+              linked = api("GET", f"commits/{sha}/pulls")
+              pr = next((str(p["number"]) for p in linked if p["state"] == "open"), "")
+              if not pr:
+                  sys.exit(0)
+
+          pull = api("GET", f"pulls/{pr}")
+          if pull["user"]["login"] != "dependabot[bot]" or pull["head"]["repo"]["full_name"] != repo:
+              print("Not a same-repository Dependabot pull request; leaving it for the owner.")
+              sys.exit(0)
+          if pull["state"] != "open" or pull["head"]["sha"] != sha:
+              print("The pull request is closed or has moved on; nothing to do.")
+              sys.exit(0)
+
           commits = api("GET", f"pulls/{pr}/commits?per_page=100")
           if "update-type: version-update:semver-patch" not in commits[-1]["commit"]["message"]:
               print("Not a patch update; leaving it for the owner.")
               sys.exit(0)
 
-          for _ in range(80):
-              runs = api("GET", f"commits/{sha}/check-runs?per_page=100")["check_runs"]
-              found = {n: next((r for r in runs if r["name"] == n), None) for n in needed}
-              if any(r and r["status"] == "completed" and r["conclusion"] != "success" for r in found.values()):
-                  sys.exit("A required check failed; leaving the pull request for the owner.")
-              if all(r and r["status"] == "completed" for r in found.values()):
-                  api("PUT", f"pulls/{pr}/merge", {"merge_method": "squash", "sha": sha})
-                  print("Merged.")
+          runs = api("GET", f"commits/{sha}/check-runs?per_page=100&filter=latest")["check_runs"]
+          found = {n: next((r for r in runs if r["name"] == n), None) for n in needed}
+          if any(r and r["status"] == "completed" and r["conclusion"] != "success" for r in found.values()):
+              sys.exit("A required check failed; leaving the pull request for the owner.")
+          if not all(r and r["status"] == "completed" for r in found.values()):
+              print("Both checks are not finished yet; the run that finishes last will merge it.")
+              sys.exit(0)
+
+          try:
+              api("PUT", f"pulls/{pr}/merge", {"merge_method": "squash", "sha": sha})
+          except urllib.error.HTTPError as exc:
+              if exc.code in (405, 409):
+                  print("Not mergeable (already merged or a conflict); leaving it for the owner.")
                   sys.exit(0)
-              time.sleep(30)
-          sys.exit("Timed out waiting for checks.")
+              raise
+          print("Merged.")
           PY
