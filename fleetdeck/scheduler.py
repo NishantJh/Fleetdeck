@@ -9,6 +9,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
+from .config import parse_window
 from .dockhand import DockhandReader
 from .inventory import Inventory
 from .jobs import JobManager
@@ -29,6 +30,26 @@ UPDATE_TIMEOUT = 2 * 60 * 60.0
 Fingerprint = frozenset[tuple[str, ...]]
 
 
+def window_contains(window: tuple[int, int], moment: datetime) -> bool:
+    """Whether local ``moment`` is inside ``(start, end)`` minutes; the window may wrap past midnight."""
+    start, end = window
+    minutes = moment.hour * 60 + moment.minute
+    if start < end:
+        return start <= minutes < end
+    return minutes >= start or minutes < end
+
+
+def seconds_until_window(window: tuple[int, int], moment: datetime) -> float:
+    """Seconds until the window next opens. Zero when it is open now."""
+    if window_contains(window, moment):
+        return 0.0
+    start = window[0]
+    opening = moment.replace(hour=start // 60, minute=start % 60, second=0, microsecond=0)
+    if opening <= moment:
+        opening += timedelta(days=1)
+    return (opening - moment).total_seconds()
+
+
 class Scheduler:
     def __init__(
         self,
@@ -39,6 +60,7 @@ class Scheduler:
         store: Store | None = None,
         check_docker: bool = False,
         auto_security: bool = False,
+        auto_security_window: str | None = None,
         dockhand: DockhandReader | None = None,
         vulns: VulnScans | None = None,
     ):
@@ -47,6 +69,8 @@ class Scheduler:
         self.check_docker = check_docker
         self.dockhand = dockhand
         self.auto_security = auto_security
+        self.auto_security_window = auto_security_window
+        self._window = parse_window(auto_security_window)
         self.interval = interval
         self.inventory = inventory
         self.jobs = jobs
@@ -59,17 +83,47 @@ class Scheduler:
         self._last_seen: Fingerprint = frozenset()
         self._load()
         self._task: asyncio.Task | None = None
+        # A security-update round waiting for its window to open, and the targets it installs on.
+        self._pending: asyncio.Task | None = None
+        self._pending_checked: list[str] | None = None
 
     def start(self) -> None:
         if self.interval and self._task is None:
             self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
+        if self._pending is not None:
+            self._pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pending
+            self._pending = None
+            self._pending_checked = None
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+
+    def set_auto_security(self, enabled: bool) -> None:
+        """Turn the automatic installs on or off. Off drops a waiting round, so nothing installs later."""
+        self.auto_security = enabled
+        if not enabled and self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
+            self._pending_checked = None
+
+    def set_security_window(self, window: str | None) -> None:
+        """Follow a changed maintenance window: a round already waiting is dropped and scheduled again."""
+        self.auto_security_window = window
+        self._window = parse_window(window)
+        if self._pending is None:
+            return
+        self._pending.cancel()
+        self._pending = None
+        checked, self._pending_checked = self._pending_checked or [], None
+        if self.auto_security:
+            wait = 0.0 if self._window is None else seconds_until_window(self._window, datetime.now())
+            self._pending = asyncio.create_task(self._deferred_security_updates(wait, checked))
 
     def _load(self) -> None:
         if self.store is None:
@@ -158,7 +212,7 @@ class Scheduler:
                 await self.vulns.scan_run(done)
             except Exception:  # noqa: BLE001 - a failing scan must not hold back the report
                 log.exception("scanning Docker images failed")
-        notes, skipped = await self._install_security_updates(done) if self.auto_security else ([], [])
+        notes, skipped = await self._install_security_updates_in_window(done) if self.auto_security else ([], [])
         await self._report(done, stuck, notes, skipped)
 
     async def _check_external(self, target_ids: list[str]) -> None:
@@ -193,6 +247,40 @@ class Scheduler:
             if time.monotonic() > deadline:
                 break
             await asyncio.sleep(POLL)
+
+    async def _install_security_updates_in_window(self, checked: list[str]) -> tuple[list[str], list[str]]:
+        """Install now, or wait for the maintenance window to open and install then.
+
+        The wait is its own task, so a closed window never holds back the round's report or the next check.
+        A round that is already waiting is not duplicated: it installs from the checks as they are when it runs.
+        """
+        if self._window is None:
+            return await self._install_security_updates(checked)
+        now = datetime.now()
+        if window_contains(self._window, now):
+            return await self._install_security_updates(checked)
+        if self._pending is not None and not self._pending.done():
+            return [], ["security updates are waiting for the maintenance window"]
+        wait = seconds_until_window(self._window, now)
+        opening = now + timedelta(seconds=wait)
+        self._pending_checked = checked
+        self._pending = asyncio.create_task(self._deferred_security_updates(wait, checked))
+        return [], [f"security updates will be installed at {opening:%H:%M}"]
+
+    async def _deferred_security_updates(self, wait: float, checked: list[str]) -> None:
+        try:
+            await asyncio.sleep(wait)
+            notes, skipped = await self._install_security_updates(checked)
+            if notes and self.notifier is not None:
+                await self.notifier.send("Homelab: automatic security updates", "\n".join([*notes, *skipped]))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a failed round must not stop the scheduler
+            log.exception("automatic security updates failed")
+        finally:
+            if self._pending is asyncio.current_task():
+                self._pending = None
+                self._pending_checked = None
 
     async def _install_security_updates(self, checked: list[str]) -> tuple[list[str], list[str]]:
         """Install the security updates the checks found: hosts first, then their containers and VMs.

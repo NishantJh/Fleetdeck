@@ -180,6 +180,7 @@ window.FleetdeckSettings = (() => {
         { key: "check_every", type: "text", label: "Check every", placeholder: "6h", help: "For example 30m, 6h or 1d (at least 5 minutes). Blank: only when you click Check." },
         { key: "check_docker", type: "bool", label: "Include Docker containers in scheduled checks" },
         { key: "auto_security_updates", type: "bool", label: "Install security updates automatically after each check", help: "apt only, hosts first, never reboots." },
+        { key: "auto_security_window", type: "text", label: "Only install them between", placeholder: "03:00-05:00", help: "The dashboard's local time, e.g. 03:00-05:00. A window may pass midnight. Blank: as soon as the check finishes." },
       ],
     },
     security: {

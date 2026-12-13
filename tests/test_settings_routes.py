@@ -172,18 +172,29 @@ def test_file_reference(tmp_path):
 def test_schedule_save_applies_live_and_keeps_other_keys(app_client):
     c, path = app_client
     cur = c.get("/api/settings/schedule").json()
-    assert cur["check_every"] == "" and cur["check_docker"] is True
-    r = c.put("/api/settings/schedule", json={**cur, "check_every": "6h", "auto_security_updates": True})
+    assert cur["check_every"] == "" and cur["check_docker"] is True and cur["auto_security_window"] == ""
+    r = c.put(
+        "/api/settings/schedule",
+        json={**cur, "check_every": "6h", "auto_security_updates": True, "auto_security_window": "3:00-5:00"},
+    )
     assert r.status_code == 200 and r.json()["restart_needed"] == []
     saved = yaml.safe_load(path.read_text())
     assert saved["schedule"]["check_every"] == "6h" and saved["schedule"]["auto_security_updates"] is True
+    assert saved["schedule"]["auto_security_window"] == "03:00-05:00"
     assert saved["max_parallel"] == 2
     sched = c.app.state.scheduler
     assert sched.interval == 21600 and sched.auto_security is True and sched._task is not None
+    assert sched.auto_security_window == "03:00-05:00" and sched._window == (180, 300)
     cur = c.get("/api/settings/schedule").json()
     assert cur["check_every"] == "6h"
-    c.put("/api/settings/schedule", json={**cur, "check_every": ""})
+    assert c.put("/api/settings/schedule", json={**cur, "check_every": ""}).status_code == 200
     assert sched.interval is None and sched._task is None
+
+    cur = c.get("/api/settings/schedule").json()  # saving rewrites the file, so the revision moved on
+    assert cur["auto_security_window"] == "03:00-05:00"
+    assert c.put("/api/settings/schedule", json={**cur, "auto_security_window": ""}).status_code == 200
+    assert "auto_security_window" not in yaml.safe_load(path.read_text())["schedule"]
+    assert sched.auto_security_window is None and sched._window is None
 
 
 def test_schedule_rejects_bad_interval(app_client):
@@ -192,6 +203,7 @@ def test_schedule_rejects_bad_interval(app_client):
     before = path.read_text()
     assert c.put("/api/settings/schedule", json={**cur, "check_every": "1m"}).status_code == 400
     assert c.put("/api/settings/schedule", json={**cur, "check_every": "soon"}).status_code == 400
+    assert c.put("/api/settings/schedule", json={**cur, "auto_security_window": "3-5"}).status_code == 400
     assert path.read_text() == before
 
 

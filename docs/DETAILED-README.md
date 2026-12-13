@@ -51,7 +51,10 @@ Raspberry Pi OS), **dnf/yum**, **apk** (Alpine) and **pacman** (Arch).
 * **Scheduled checks:** set `schedule.check_every` (e.g. `6h`) and the dashboard checks everything on
   its own, then notifies you through ntfy, Gotify, Discord, Telegram or a JSON webhook when something
   new is pending (a new update, a new pending reboot, or a check that started failing). It never
-  upgrades on its own. It also looks for newer Docker images (`schedule.check_docker`, on by default; `false` for OS checks only). The dashboard asks each image's
+  upgrades on its own unless you turn on `schedule.auto_security_updates`: then it installs the apt
+  security packages (Debian, Ubuntu, Proxmox) it found, hosts first, never rebooting. Set
+  `schedule.auto_security_window` (e.g. `03:00-05:00`, the dashboard's local time) to hold those
+  installs for a maintenance window; blank means right after the check. It also looks for newer Docker images (`schedule.check_docker`, on by default; `false` for OS checks only). The dashboard asks each image's
   registry for the tag's current digest and compares it with what the machine has: no pull, nothing runs on the machine.
   Multi-platform tags are compared by index **and** platform-manifest digest, so a current image is not reported as an update.
   Images pinned by digest, built on the machine or from a private registry are *unknown*; for private registries and network
@@ -666,6 +669,8 @@ file, and its editor (**+ Add machines** > config editor) changes it. A copy wit
 
 * `max_parallel`: how many machines are checked or updated at once.
 * `schedule.check_every`: how often to check, for example `6h`.
+* `schedule.auto_security_updates` and `schedule.auto_security_window`: install security updates on
+  their own, optionally only inside a local-time window such as `03:00-05:00`.
 * `public_url`: the link notifications use to point back at the dashboard.
 * `allowed_hosts` and `trusted_proxies`: the names you open it by, and the reverse proxy in front of it, if any.
 * `snapshot_before_upgrade` and `snapshot_keep`: snapshots taken before upgrades.
