@@ -91,12 +91,24 @@ async def test_dashboard_restart_keeps_upgrade_and_resumes(tmp_path):
     store.close()
 
 
+async def _wait_for_pid(path, timeout=20.0):
+    """Waits for the detached run to write its pid file; the wrapper itself allows 30s under load."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        try:
+            return int(path.read_text().strip())
+        except (FileNotFoundError, ValueError):
+            pass
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"{path} was not written within {timeout:g}s")
+        await asyncio.sleep(0.05)
+
+
 async def test_upgrade_killed_with_the_machine_is_reported(tmp_path):
     base = (tmp_path / "jobs").as_posix()
     jobs = _jobs(LocalExecutor(base, upgrade="sleep 60"))
     job = jobs.submit("t1", "upgrade")
-    await asyncio.sleep(1)
-    os.kill(int(open(f"{base}/{job.id}/pid").read()), signal.SIGKILL)
+    os.kill(await _wait_for_pid(tmp_path / "jobs" / job.id / "pid"), signal.SIGKILL)
     await asyncio.gather(*jobs._tasks)
     assert job.status == "failed" and "stopped before it finished" in job.error
 
