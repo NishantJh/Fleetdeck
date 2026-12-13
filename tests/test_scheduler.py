@@ -28,6 +28,30 @@ def test_schedule_durations():
             ScheduleConfig(check_every=bad)
 
 
+def test_schedule_security_window():
+    assert ScheduleConfig().auto_security_window is None
+    assert ScheduleConfig(auto_security_window="3:00-5:00").auto_security_window == "03:00-05:00"
+    assert ScheduleConfig(auto_security_window=" 23:00 - 01:00 ").auto_security_window == "23:00-01:00"
+    for bad in ("03:00", "24:00-05:00", "03:00-03:00", "soon"):
+        with pytest.raises(ValidationError):
+            ScheduleConfig(auto_security_window=bad)
+
+
+def test_security_window_math():
+    from fleetdeck.scheduler import seconds_until_window, window_contains
+
+    morning = (3 * 60, 5 * 60)
+    assert window_contains(morning, datetime(2026, 1, 1, 4, 0))
+    assert not window_contains(morning, datetime(2026, 1, 1, 5, 0))
+    night = (23 * 60, 60)
+    assert window_contains(night, datetime(2026, 1, 1, 23, 30))
+    assert window_contains(night, datetime(2026, 1, 1, 0, 30))
+    assert not window_contains(night, datetime(2026, 1, 1, 12, 0))
+    assert seconds_until_window(morning, datetime(2026, 1, 1, 2, 0)) == 3600
+    assert seconds_until_window(morning, datetime(2026, 1, 1, 4, 0)) == 0
+    assert seconds_until_window(morning, datetime(2026, 1, 1, 5, 30)) == 21.5 * 3600
+
+
 def test_notify_config_requires_fields():
     with pytest.raises(ValidationError, match="url"):
         NotifyConfig(type="ntfy")
@@ -351,3 +375,79 @@ async def test_auto_security_updates_skip_machines_with_their_own_update_command
     # Nothing new next time: the note alone doesn't send another message.
     await sched.run_once()
     assert len(notifier.messages) == 1
+
+
+def _window_around_now() -> str:
+    now = datetime.now()
+    return f"{(now - timedelta(minutes=10)):%H:%M}-{(now + timedelta(minutes=10)):%H:%M}"
+
+
+def _window_later() -> str:
+    now = datetime.now()
+    return f"{(now + timedelta(hours=2)):%H:%M}-{(now + timedelta(hours=3)):%H:%M}"
+
+
+async def test_auto_security_updates_install_inside_the_window(monkeypatch):
+    monkeypatch.setattr(fleetdeck.scheduler, "POLL", 0)
+    calls: list[str] = []
+    inv = _inventory((_target("pve"), SecExecutor("pve", calls)))
+    inv.refresh = _noop_refresh
+    notifier = RecordingNotifier()
+    sched = Scheduler(3600, inv, JobManager(inv), notifier, auto_security=True)
+    sched.set_security_window(_window_around_now())
+    await sched.run_once()
+    assert calls == ["pve:security"]
+    assert sched._pending is None
+
+
+async def test_auto_security_updates_wait_for_the_window(monkeypatch):
+    monkeypatch.setattr(fleetdeck.scheduler, "POLL", 0)
+    calls: list[str] = []
+    inv = _inventory((_target("pve"), SecExecutor("pve", calls)))
+    inv.refresh = _noop_refresh
+    notifier = RecordingNotifier()
+    sched = Scheduler(3600, inv, JobManager(inv), notifier, auto_security=True)
+    sched.set_security_window(_window_later())
+    await sched.run_once()
+    assert calls == []
+    assert sched._pending is not None
+    ((_, body),) = notifier.messages
+    assert "security updates will be installed at" in body
+    await sched.stop()
+    assert sched._pending is None
+
+
+async def test_changing_the_window_installs_a_waiting_round(monkeypatch):
+    monkeypatch.setattr(fleetdeck.scheduler, "POLL", 0)
+    calls: list[str] = []
+    inv = _inventory((_target("pve"), SecExecutor("pve", calls)))
+    inv.refresh = _noop_refresh
+    notifier = RecordingNotifier()
+    sched = Scheduler(3600, inv, JobManager(inv), notifier, auto_security=True)
+    sched.set_security_window(_window_later())
+    await sched.run_once()
+    assert calls == [] and sched._pending is not None
+    sched.set_security_window(None)  # blank means right away, and a waiting round follows it
+    for _ in range(200):
+        await asyncio.sleep(0)
+        if sched._pending is None:
+            break
+    assert calls == ["pve:security"]
+    assert sched._pending is None and sched._pending_checked is None
+    assert notifier.messages[-1][0] == "Homelab: automatic security updates"
+
+
+async def test_turning_off_auto_security_drops_a_waiting_round(monkeypatch):
+    monkeypatch.setattr(fleetdeck.scheduler, "POLL", 0)
+    calls: list[str] = []
+    inv = _inventory((_target("pve"), SecExecutor("pve", calls)))
+    inv.refresh = _noop_refresh
+    sched = Scheduler(3600, inv, JobManager(inv), RecordingNotifier(), auto_security=True)
+    sched.set_security_window(_window_later())
+    await sched.run_once()
+    assert sched._pending is not None
+    sched.set_auto_security(False)
+    assert sched._pending is None and sched._pending_checked is None
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert calls == []  # the waiting round was dropped, not merely hidden

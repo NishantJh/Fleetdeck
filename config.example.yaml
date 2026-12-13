@@ -132,6 +132,9 @@ schedule:
   # Security-only means apt packages from a -security repository (Debian, Ubuntu, Proxmox); other
   # package managers are left alone. Docker stacks are never updated this way.
   # auto_security_updates: true
+  # Only install them inside this local-time window (the dashboard's time zone). A window may pass
+  # midnight, e.g. "23:00-01:00". Blank: as soon as the check finishes.
+  # auto_security_window: "03:00-05:00"
 
 # Linked from notifications.
 # public_url: http://192.168.1.50:8080

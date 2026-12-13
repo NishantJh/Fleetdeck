@@ -227,6 +227,7 @@ def create_app(
         store,
         cfg.schedule.check_docker,
         cfg.schedule.auto_security_updates,
+        cfg.schedule.auto_security_window,
         dockhand=dockhand,
         vulns=vulns,
     )

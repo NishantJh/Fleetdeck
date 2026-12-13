@@ -267,6 +267,31 @@ def parse_duration(value: str | int) -> int:
     return int(m[1]) * _UNITS[m[2]]
 
 
+# A maintenance window for automatic security updates, e.g. "03:00-05:00".
+_WINDOW = re.compile(r"^\s*([01]?\d|2[0-3]):([0-5]\d)\s*-\s*([01]?\d|2[0-3]):([0-5]\d)\s*$")
+
+
+def parse_window(value: str | None) -> tuple[int, int] | None:
+    """``"03:00-05:00"`` to ``(start, end)`` minutes after local midnight. Blank: no window.
+
+    A window may wrap past midnight, e.g. ``"23:00-01:00"``.
+    """
+    if value is None or not value.strip():
+        return None
+    m = _WINDOW.match(value)
+    if not m:
+        raise ValueError(f"not a time window: {value!r} (use e.g. 03:00-05:00)")
+    start = int(m[1]) * 60 + int(m[2])
+    end = int(m[3]) * 60 + int(m[4])
+    if start == end:
+        raise ValueError("the window's start and end must differ")
+    return start, end
+
+
+def window_text(start: int, end: int) -> str:
+    return f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
+
+
 class ScheduleConfig(BaseModel):
     # Check every machine for updates this often (e.g. 6h, 1d). Unset: only when you click Check.
     check_every: int | None = None
@@ -276,6 +301,8 @@ class ScheduleConfig(BaseModel):
     # After each check, install the updates from security repositories (apt only) on every machine that has
     # some: hosts first, then their containers and VMs. Never reboots. Off by default.
     auto_security_updates: bool = False
+    # Local time window for those installs, e.g. "03:00-05:00". Blank: as soon as the check finishes.
+    auto_security_window: str | None = None
 
     @field_validator("check_every", mode="before")
     @classmethod
@@ -286,6 +313,12 @@ class ScheduleConfig(BaseModel):
         if seconds < MIN_CHECK_INTERVAL:
             raise ValueError(f"check_every must be at least {MIN_CHECK_INTERVAL // 60} minutes")
         return seconds
+
+    @field_validator("auto_security_window", mode="before")
+    @classmethod
+    def _window(cls, v):
+        window = parse_window(None if v is None else str(v))
+        return None if window is None else window_text(*window)
 
 
 class SecurityConfig(BaseModel):

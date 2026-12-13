@@ -86,6 +86,7 @@ class ScheduleIn(BaseModel):
     check_every: str = Field("", max_length=16)  # 30m, 6h, 1d; blank = only when you click Check
     check_docker: bool = True
     auto_security_updates: bool = False
+    auto_security_window: str = Field("", max_length=11)  # 03:00-05:00; blank = right after the check
 
 
 class SecurityIn(BaseModel):
@@ -217,6 +218,11 @@ def apply_schedule(raw: dict, req: ScheduleIn) -> dict:
         sch.pop("check_every", None)
     sch["check_docker"] = req.check_docker
     sch["auto_security_updates"] = req.auto_security_updates
+    window = req.auto_security_window.strip()
+    if window:
+        sch["auto_security_window"] = ScheduleConfig(auto_security_window=window).auto_security_window
+    else:
+        sch.pop("auto_security_window", None)
     data["schedule"] = sch
     return data
 
@@ -754,6 +760,7 @@ def add_settings_routes(
             "check_every": duration_text(s.check_every),
             "check_docker": s.check_docker,
             "auto_security_updates": s.auto_security_updates,
+            "auto_security_window": s.auto_security_window or "",
         }
 
     @app.put("/api/settings/schedule")
@@ -764,7 +771,9 @@ def add_settings_routes(
             if sched is None:
                 return []
             sched.check_docker = new.schedule.check_docker
-            sched.auto_security = new.schedule.auto_security_updates
+            sched.set_auto_security(new.schedule.auto_security_updates)
+            if sched.auto_security_window != new.schedule.auto_security_window:
+                sched.set_security_window(new.schedule.auto_security_window)
             if sched.interval != new.schedule.check_every:
                 sched.interval = new.schedule.check_every
                 if sched._task is not None:  # the running loop keeps its old sleep; start it again
