@@ -86,7 +86,7 @@ FLEETDECK_DEMO=1 python -m fleetdeck   # http://localhost:8080
 
 ## Support
 
-Fleetdeck is free. If it saves you time, you can support it on [Ko-fi](https://ko-fi.com/nishant19836) or [PayPal](https://paypal.me/nishantjha1659).
+Fleetdeck is free. If it saves you time, you can sponsor it on [GitHub Sponsors](https://github.com/sponsors/NishantJh), or support it on [Ko-fi](https://ko-fi.com/nishant19836) or [PayPal](https://paypal.me/nishantjha1659).
 
 ## License
 
