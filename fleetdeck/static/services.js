@@ -83,6 +83,27 @@ function serviceState(service, down) {
   return null;
 }
 
+function formatUptime(value) {
+  if (value === null || value === undefined) return null;
+  return `${Number(value).toFixed(1).replace(/\.0$/, "")}%`;
+}
+
+// Compact uptime chip on a card (only when services.availability is on). A button, not a link: it opens the dialog.
+function availabilityChip(service) {
+  const info = service.availability;
+  if (!info) return "";
+  const state = ["up", "down"].includes(info.state) ? info.state : "unknown";
+  const pct = formatUptime(info.uptime_24h);
+  const text = pct ?? (state === "up" ? "Up" : state === "down" ? "Down" : "No data");
+  const day = formatUptime(info.uptime_7d);
+  const last = state === "up" ? "last probe up" : state === "down" ? "last probe down" : "not probed yet";
+  const range = [pct !== null ? `${pct} over 24 h` : "no probes in 24 h", day !== null ? `${day} over 7 days` : null]
+    .filter(Boolean).join(", ");
+  const title = `Availability: ${last}${range ? ` · ${range}` : ""}. Open history.`;
+  const label = `Availability history for ${service.name}: ${pct !== null ? `${pct} over the last 24 hours` : text}`;
+  return `<button type="button" class="svc-avail is-${state}" data-service-availability="${esc(service.id)}" data-service-name="${esc(service.name)}" title="${esc(title)}" aria-label="${esc(label)}"><i aria-hidden="true"></i><span>${esc(text)}</span></button>`;
+}
+
 function serviceCard(service) {
   const links = service.links || [];
   const primary = links[0];
@@ -138,9 +159,83 @@ function serviceCard(service) {
         <button class="small" type="button" data-cancel-service-url>Cancel</button>
       </form>` : ""}`
     : "";
+  const avail = availabilityChip(service);
   return `<article class="svc${service.hidden ? " is-hidden-service" : ""}${down ? " is-stopped" : ""}${editing ? " is-editing" : ""}${secondary.length ? " has-more" : ""}" data-service-id="${esc(service.id)}">
-    ${main}${extras}${foot}
+    ${main}${avail}${extras}${foot}
   </article>`;
+}
+
+let availabilityRequest = 0;
+
+function availabilityMarkup(data) {
+  const state = ["up", "down"].includes(data.state) ? data.state : "unknown";
+  const stateLabel = state === "up" ? "Up" : state === "down" ? "Down" : "No probes yet";
+  const pct24 = formatUptime(data.uptime_24h);
+  const pct7 = formatUptime(data.uptime_7d);
+  const probes = (count) => `${count} probe${count === 1 ? "" : "s"}`;
+  const lastBits = [];
+  if (data.last_checked_at) lastBits.push(`Last probe ${ago(data.last_checked_at)}`);
+  if (state === "up" && data.last_latency_ms !== null && data.last_latency_ms !== undefined) lastBits.push(`${data.last_latency_ms} ms`);
+  if (state === "down" && data.last_error) lastBits.push(data.last_error);
+  const last = data.last_checked_at
+    ? `<span class="muted">${esc(lastBits.join(" · "))}</span>`
+    : `<span class="muted">Not probed yet</span>`;
+  const buckets = (data.buckets || []).slice(-24);
+  const bars = buckets.map((bucket) => {
+    const bucketState = ["up", "down", "partial"].includes(bucket.state) ? bucket.state : "empty";
+    const start = new Date(bucket.start);
+    const end = new Date(start.getTime() + 3600000);
+    const time = (date) => date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const range = `${time(start)}–${time(end)}`;
+    const detail = bucket.total ? `${bucket.up} of ${bucket.total} probe${bucket.total === 1 ? "" : "s"} up` : "no probes";
+    return `<span class="avail-bar is-${bucketState}" title="${esc(`${range}: ${detail}`)}"></span>`;
+  }).join("");
+  const chart = buckets.length
+    ? `<div class="avail-chart">
+        <div class="avail-bars" role="img" aria-label="Hourly availability for the last 24 hours. Each bar is one hour.">${bars}</div>
+        <div class="avail-axis"><span>24 h ago</span><span>Now</span></div>
+      </div>
+      <div class="avail-legend"><span><i class="is-up"></i>Up</span><span><i class="is-partial"></i>Mixed</span><span><i class="is-down"></i>Down</span><span><i class="is-empty"></i>No data</span></div>`
+    : "";
+  const url = data.url
+    ? `<p class="avail-url"><code>${esc(data.url)}</code></p>`
+    : `<p class="muted">This card has no http(s) link to probe yet.</p>`;
+  const off = data.enabled
+    ? ""
+    : `<p class="avail-off">Availability probes are off. Set <code>services.availability.enabled: true</code> in <code>config.yaml</code> and restart Fleetdeck to collect them.</p>`;
+  const empty = !data.last_checked_at && !data.samples_7d
+    ? `<p class="muted avail-notes">No probes yet. The first probe runs shortly after start-up; the chart fills in as results arrive.</p>`
+    : "";
+  const since = data.since ? `<p class="muted avail-notes">History since ${esc(new Date(data.since).toLocaleString())}.</p>` : "";
+  return `${url}${off}
+    <div class="avail-top"><span class="avail-pill is-${state}"><i aria-hidden="true"></i>${stateLabel}</span>${last}</div>
+    <div class="avail-stats">
+      <div class="avail-stat"><b>${pct24 ?? "—"}</b><span>Last 24 hours</span><small>${probes(data.samples_24h || 0)}</small></div>
+      <div class="avail-stat"><b>${pct7 ?? "—"}</b><span>Last 7 days</span><small>${probes(data.samples_7d || 0)}</small></div>
+    </div>
+    ${chart}${empty}${since}
+    <p class="muted avail-notes">Probes run every ${esc(every(data.interval))} with a ${esc(data.timeout)} s timeout and are kept for ${esc(data.keep_days)} days. 2xx, 3xx and login walls (401/403) count as up. Display-only: no alerts, restarts or updates.</p>`;
+}
+
+function openAvailabilityDialog(serviceId, serviceName) {
+  const dlg = $("#availability-dialog");
+  const title = $("#availability-title");
+  const body = $("#availability-body");
+  if (!dlg || !title || !body) return;
+  const request = String(++availabilityRequest);
+  dlg.dataset.request = request;
+  title.textContent = serviceName ? `Availability · ${serviceName}` : "Availability";
+  body.innerHTML = `<p class="muted" role="status">Loading availability…</p>`;
+  if (!dlg.open) dlg.showModal();
+  api(`/api/services/availability?service_id=${encodeURIComponent(serviceId)}`)
+    .then((data) => {
+      if (dlg.dataset.request !== request) return;
+      body.innerHTML = availabilityMarkup(data);
+    })
+    .catch((error) => {
+      if (dlg.dataset.request !== request) return;
+      body.innerHTML = `<p class="bad" role="alert">${esc(error.message)}</p>`;
+    });
 }
 
 // A missing icon falls back to the letter tile (no inline handlers: CSP).
@@ -372,6 +467,8 @@ document.addEventListener("click", (event) => {
       return renderServices();
     }
   }
+  const avail = event.target.closest("[data-service-availability]");
+  if (avail) return openAvailabilityDialog(avail.dataset.serviceAvailability, avail.dataset.serviceName || "");
   const el = event.target.closest("[data-hide-service],[data-unhide-service],[data-toggle-hidden-services],[data-toggle-support-services],[data-refresh-services],[data-clear-service-search]");
   if (!el) return;
   if (el.dataset.clearServiceSearch !== undefined) {

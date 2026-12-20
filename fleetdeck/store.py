@@ -11,13 +11,18 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .models import CheckResult, DockerSettings, Job, StacksResult
+from .models import CheckResult, DockerSettings, Job, ProbeSample, StacksResult
 
 log = logging.getLogger(__name__)
 # Upgrade logs can be long; keep the end, which is where errors are.
 MAX_STORED_LOG_LINES = 5000
 INTERRUPTED = "interrupted: the dashboard restarted while this job was running"
 NEVER_STARTED = "not run: the dashboard restarted before this job started"
+
+
+def _stamp(value: datetime) -> str:
+    """UTC ISO text with a fixed width, so range and order comparisons work in SQLite."""
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def mark_interrupted(job: Job) -> None:
@@ -61,6 +66,20 @@ class Store:
         )
         self.db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS vulns (digest TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        # Service availability probes: raw samples for the last 48 h, hourly rollups for keep_days.
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS service_probes ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, service_id TEXT NOT NULL, url TEXT NOT NULL,"
+            " checked_at TEXT NOT NULL, ok INTEGER NOT NULL, status_code INTEGER, error TEXT, latency_ms INTEGER)"
+        )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS service_probes_lookup ON service_probes (service_id, url, checked_at)"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS service_probe_rollups ("
+            "service_id TEXT NOT NULL, url TEXT NOT NULL, hour TEXT NOT NULL, up INTEGER NOT NULL,"
+            " total INTEGER NOT NULL, PRIMARY KEY (service_id, url, hour))"
+        )
 
     def close(self) -> None:
         self.db.close()
@@ -247,6 +266,100 @@ class Store:
                 " ON CONFLICT(target_id) DO UPDATE SET command = excluded.command",
                 (target_id, command),
             )
+
+    def record_service_probe(
+        self,
+        service_id: str,
+        url: str,
+        checked_at: datetime,
+        ok: bool,
+        status_code: int | None = None,
+        error: str | None = None,
+        latency_ms: int | None = None,
+    ) -> None:
+        """Keep one raw probe sample and add it to its hourly rollup, atomically."""
+        at = _stamp(checked_at)
+        hour = _stamp(checked_at.astimezone(UTC).replace(minute=0, second=0, microsecond=0))
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute(
+                "INSERT INTO service_probes (service_id, url, checked_at, ok, status_code, error, latency_ms)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (service_id, url, at, int(ok), status_code, error[:200] if error else None, latency_ms),
+            )
+            self.db.execute(
+                "INSERT INTO service_probe_rollups (service_id, url, hour, up, total) VALUES (?, ?, ?, ?, 1)"
+                " ON CONFLICT(service_id, url, hour) DO UPDATE SET up = up + excluded.up, total = total + 1",
+                (service_id, url, hour, int(ok)),
+            )
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def prune_service_probes(self, raw_before: datetime, rollups_before: datetime) -> None:
+        """Drop raw samples older than ``raw_before`` and hourly rollups starting before ``rollups_before``."""
+        self.db.execute("DELETE FROM service_probes WHERE checked_at < ?", (_stamp(raw_before),))
+        self.db.execute("DELETE FROM service_probe_rollups WHERE hour < ?", (_stamp(rollups_before),))
+
+    def latest_service_probe(self, service_id: str, url: str) -> ProbeSample | None:
+        row = self.db.execute(
+            "SELECT checked_at, ok, status_code, error, latency_ms FROM service_probes"
+            " WHERE service_id = ? AND url = ? ORDER BY checked_at DESC, id DESC LIMIT 1",
+            (service_id, url),
+        ).fetchone()
+        if row is None:
+            return None
+        checked_at, ok, status_code, error, latency_ms = row
+        return ProbeSample(
+            checked_at=datetime.fromisoformat(checked_at),
+            ok=bool(ok),
+            status_code=status_code,
+            error=error,
+            latency_ms=latency_ms,
+        )
+
+    def first_service_probe(self, service_id: str, url: str) -> datetime | None:
+        """Earliest retained raw sample or hourly rollup for this service and URL."""
+        raw = self.db.execute(
+            "SELECT MIN(checked_at) FROM service_probes WHERE service_id = ? AND url = ?", (service_id, url)
+        ).fetchone()
+        rolled = self.db.execute(
+            "SELECT MIN(hour) FROM service_probe_rollups WHERE service_id = ? AND url = ?", (service_id, url)
+        ).fetchone()
+        times = [
+            datetime.fromisoformat(value)
+            for value in (raw[0] if raw else None, rolled[0] if rolled else None)
+            if value
+        ]
+        return min(times, default=None)
+
+    def service_probe_totals(
+        self, service_id: str, url: str, since: datetime, *, rollups: bool = False
+    ) -> tuple[int, int]:
+        """``(up, total)`` probe counts for this service and URL since ``since``: raw samples or hourly rollups."""
+        if rollups:
+            row = self.db.execute(
+                "SELECT COALESCE(SUM(up), 0), COALESCE(SUM(total), 0) FROM service_probe_rollups"
+                " WHERE service_id = ? AND url = ? AND hour >= ?",
+                (service_id, url, _stamp(since)),
+            ).fetchone()
+        else:
+            row = self.db.execute(
+                "SELECT COALESCE(SUM(ok), 0), COUNT(*) FROM service_probes"
+                " WHERE service_id = ? AND url = ? AND checked_at >= ?",
+                (service_id, url, _stamp(since)),
+            ).fetchone()
+        return int(row[0] or 0), int(row[1] or 0)
+
+    def service_probe_rollups(self, service_id: str, url: str, since: datetime) -> list[tuple[datetime, int, int]]:
+        """Hourly ``(hour_start, up, total)`` rows since ``since``, oldest first."""
+        rows = self.db.execute(
+            "SELECT hour, up, total FROM service_probe_rollups"
+            " WHERE service_id = ? AND url = ? AND hour >= ? ORDER BY hour",
+            (service_id, url, _stamp(since)),
+        ).fetchall()
+        return [(datetime.fromisoformat(hour), int(up), int(total)) for hour, up, total in rows]
 
     def load_jobs(self, limit: int) -> list[Job]:
         """The newest ``limit`` jobs, oldest first. Jobs that were still running are marked as failed,

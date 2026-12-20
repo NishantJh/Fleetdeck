@@ -2,7 +2,8 @@
 
 A source is never a Target: it is not in the machine list, never checked for updates, snapshotted, backed up,
 notified about or reachable from any job. It is read with one fixed read-only listing (``docker inspect`` over SSH,
-or ``GET`` on the Docker Engine / Portainer API) and the result is only kept in memory. Links are never fetched.
+or ``GET`` on the Docker Engine / Portainer API) and the result is only kept in memory. Scanning a source never
+fetches a service URL; the opt-in availability probes in ``availability.py`` are the only thing that does.
 """
 
 from __future__ import annotations

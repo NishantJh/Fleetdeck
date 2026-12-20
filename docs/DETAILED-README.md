@@ -570,7 +570,37 @@ machine's default-route address; a provider's SSH/API address is used when set. 
 the machine's display name, because that often only resolves inside Docker or on the Docker host.
 
 Links are validated as `http(s)` URLs with a concrete host; embedded credentials and `javascript:`/`data:` values are
-rejected. The dashboard never fetches a service URL, favicon or icon.
+rejected. The dashboard never fetches a service URL or a service's favicon; icons, when enabled, come from the
+dashboard-icons set. The only time a service link is contacted is when availability probes are turned on (see below).
+
+### Availability history
+
+Availability probes are **off by default**. Turn them on in `config.yaml`:
+
+```yaml
+services:
+  availability:
+    enabled: true
+    interval: 5m      # 60s to 1d (a number of seconds or 90s, 5m, 1h, 1d)
+    timeout: 5        # seconds one probe may take, 1 to 30
+    keep_days: 30     # days of hourly rollups to keep, 7 to 365
+```
+
+When enabled, a background loop checks each visible service card's **main** link (`links[0]`) with a short HTTP `GET`
+and does not follow redirects. Hidden cards and support containers are skipped. Responses `2xx`, `3xx`, `401` and `403`
+count as up (a login page means the service answers); other responses, timeouts and connection errors count as down.
+Probes use the dashboard's normal TLS verification, so a self-signed HTTPS certificate counts as down unless its CA is
+trusted by the dashboard's certificate store. No alert, restart or update decision reads these results: the history is
+display-only.
+
+A compact chip on each card shows the last probe state and 24-hour uptime; pressing it opens the card's history: a
+state pill, 24-hour and 7-day uptime, and 24 hourly bars (oldest hour to the current one; mixed means some probes in
+that hour were up and some down). Raw probe samples are kept for 48 hours and used for the 24-hour figure; hourly
+rollups are kept for `keep_days` and used for the 7-day figure (the last 7 days are reported). History is keyed by
+card id and URL, so changing a card's link starts a fresh history. Without a `state_file`, history lives only in memory
+until the dashboard restarts. `GET /api/services/availability?service_id=...` returns the same detail, including when
+probes are off (`enabled: false` with any stored history). The availability block is config-only; the Settings form
+leaves it untouched when it saves Services.
 
 ## Settings
 

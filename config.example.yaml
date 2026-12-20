@@ -88,6 +88,11 @@ community_scripts_update: true
 #   # App icons for the tiles, downloaded once from the dashboard-icons set (Apache-2.0) and kept in the data
 #   # folder. false: no downloads, tiles show a coloured letter.
 #   icons: true
+#   availability:                # opt-in URL probes + uptime history for visible cards (display-only; no alerts)
+#     enabled: false
+#     interval: 5m               # 60s to 1d (e.g. 300, 5m, 1h)
+#     timeout: 5                 # seconds per probe, 1 to 30
+#     keep_days: 30              # days of hourly rollups to keep (at least 7; the last 7 days are reported)
 #   addresses:                  # browser-reachable hostname/IP per target id or machine name
 #     pi4: pi4.lan
 #     "proxmox:pve:pve": 192.168.1.10

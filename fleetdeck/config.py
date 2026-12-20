@@ -374,6 +374,30 @@ class ServiceSource(BaseModel):
         return self
 
 
+class AvailabilityConfig(BaseModel):
+    """Opt-in availability probes of the Services cards' main links. Display-only: no alerts, no restarts."""
+
+    enabled: bool = False
+    # Probe every visible service's main link this often (at least a minute).
+    interval: int = 300
+    # Seconds one probe may take before it counts as down.
+    timeout: float = Field(5.0, ge=1.0, le=30.0)
+    # Days of hourly rollups to keep (the last 7 days are reported).
+    keep_days: int = Field(30, ge=7, le=365)
+
+    @field_validator("interval", mode="before")
+    @classmethod
+    def _interval(cls, v):
+        seconds = parse_duration(v) if isinstance(v, str) else v
+        if not isinstance(seconds, int) or isinstance(seconds, bool):
+            raise ValueError("services.availability.interval must be a duration such as 5m")
+        if seconds < 60:
+            raise ValueError("services.availability.interval must be at least 60 seconds")
+        if seconds > 86400:
+            raise ValueError("services.availability.interval must be at most 1 day")
+        return seconds
+
+
 class ServicesConfig(BaseModel):
     """The read-only Services tab: automatic cards from Docker plus optional manual links."""
 
@@ -393,6 +417,8 @@ class ServicesConfig(BaseModel):
     links: list[StaticServiceLink] = Field(default_factory=list, max_length=100)
     # Other machines (a NAS) whose containers are listed here only. Never added for updates or monitoring.
     sources: list[ServiceSource] = Field(default_factory=list, max_length=20)
+    # Opt-in URL probes that build the 24h/7d availability history shown on the cards.
+    availability: AvailabilityConfig = Field(default_factory=AvailabilityConfig)
 
     @field_validator("urls", mode="before")
     @classmethod
