@@ -89,9 +89,7 @@ def probe_targets(view: ServicesView) -> list[ProbeTarget]:
     return out
 
 
-async def probe_url(
-    url: str, timeout: float = 5.0, *, client: httpx.AsyncClient | None = None
-) -> ProbeResult:
+async def probe_url(url: str, timeout: float = 5.0, *, client: httpx.AsyncClient | None = None) -> ProbeResult:
     """One HTTP GET of ``url`` (headers only; redirects are not followed). Never raises for network errors."""
     clean = safe_url(url)
     if clean is None:

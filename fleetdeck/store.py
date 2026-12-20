@@ -328,9 +328,7 @@ class Store:
             "SELECT MIN(hour) FROM service_probe_rollups WHERE service_id = ? AND url = ?", (service_id, url)
         ).fetchone()
         times = [
-            datetime.fromisoformat(value)
-            for value in (raw[0] if raw else None, rolled[0] if rolled else None)
-            if value
+            datetime.fromisoformat(value) for value in (raw[0] if raw else None, rolled[0] if rolled else None) if value
         ]
         return min(times, default=None)
 

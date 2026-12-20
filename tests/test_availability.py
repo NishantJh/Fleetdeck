@@ -256,9 +256,7 @@ async def test_monitor_disabled_probes_nothing_and_returns_no_summary():
         probed = True
         return ProbeResult(ok=True, status_code=200)
 
-    monitor = AvailabilityMonitor(
-        lambda: AvailabilityConfig(enabled=False), lambda: make_view(entry), probe=fake_probe
-    )
+    monitor = AvailabilityMonitor(lambda: AvailabilityConfig(enabled=False), lambda: make_view(entry), probe=fake_probe)
     assert await monitor.run_once() == 0
     assert probed is False
     assert monitor.summary_for(entry) is None
@@ -336,9 +334,7 @@ async def test_monitor_start_probes_and_stop_cancels(monkeypatch):
         probed.set()
         return ProbeResult(ok=True, status_code=200)
 
-    monitor = AvailabilityMonitor(
-        lambda: AvailabilityConfig(enabled=True), lambda: make_view(entry), probe=fake_probe
-    )
+    monitor = AvailabilityMonitor(lambda: AvailabilityConfig(enabled=True), lambda: make_view(entry), probe=fake_probe)
     monitor.start()
     await asyncio.wait_for(probed.wait(), 2.0)
     for _ in range(100):
