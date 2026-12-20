@@ -381,6 +381,20 @@ def test_notify_removed_and_renamed_targets_delete_their_secrets(notify_client):
     assert store.get("notify.B.url") is None and store.get("notify.C.url")
 
 
+def test_services_save_keeps_availability_block(app_client):
+    c, path = app_client
+    data = yaml.safe_load(path.read_text())
+    data["services"]["availability"] = {"enabled": True, "interval": "10m", "timeout": 3}
+    path.write_text(yaml.safe_dump(data))
+    cur = c.get("/api/settings/services").json()
+    src = {**cur["sources"][0], "previous_name": "Old"}
+    r = c.put("/api/settings/services", json=body(cur["revision"], [src], show_stopped=True))
+    assert r.status_code == 200, r.text
+    saved = yaml.safe_load(path.read_text())["services"]
+    assert saved["availability"] == {"enabled": True, "interval": "10m", "timeout": 3}
+    assert saved["show_stopped"] is True
+
+
 def test_services_off_and_icons_off_are_saved(app_client):
     c, path = app_client
     cur = c.get("/api/settings/services").json()

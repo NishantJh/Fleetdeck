@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
+from .availability import AvailabilityMonitor
 from .backup import add_backup_routes
 from .backup_runs import check_destination
 from .config import MAX_UPDATE_COMMAND, AppConfig, StaticServiceLink, check_update_command, config_path, load_config
@@ -29,7 +30,7 @@ from .dockhand_updates import DockhandUpdateRequest, excluded, install, validate
 from .icons import IconCache, valid_slug
 from .inventory import Inventory, build_providers
 from .jobs import JobManager
-from .models import CheckResult, DockerSettings, Job, JobAction, StacksResult, Target
+from .models import CheckResult, DockerSettings, Job, JobAction, ServicesView, StacksResult, Target
 from .notify import Notifier
 from .onboarding import Paths
 from .providers.proxmox import PROTECTED_NOTE
@@ -267,11 +268,13 @@ def create_app(
         await asyncio.to_thread(tunnels.sync, wanted)
         watchdog = asyncio.create_task(_keep_tunnels(tunnels, wanted)) if wanted else None
         scheduler.start()
+        availability.start()
         jobs.resume()  # upgrades and reboots a restart cut off, still going on their machines
         yield
         if watchdog is not None:
             watchdog.cancel()
         await scheduler.stop()  # first, so it can't queue checks during shutdown
+        await availability.stop()
         await jobs.shutdown()
         if dockhand is not None:
             await dockhand.aclose()
@@ -699,7 +702,7 @@ def create_app(
             except ValueError:
                 continue
 
-    def services_view():
+    def catalogue_view() -> ServicesView:
         targets = {tid: target for tid, (target, _) in inventory.targets.items()} | sources.targets
         stacks = {**jobs.stacks, **sources.stacks}
         return build_services(
@@ -714,11 +717,34 @@ def create_app(
             urls=jobs.service_urls,
         )
 
+    # Opt-in, display-only URL probes for the cards above. Reads config through a callback because saving the
+    # Settings form replaces ``cfg.services``.
+    availability = AvailabilityMonitor(lambda: cfg.services.availability, catalogue_view, store)
+    app.state.availability = availability
+
+    def services_view() -> ServicesView:
+        view = catalogue_view()
+        for entry in view.services:
+            entry.availability = availability.summary_for(entry)
+        return view
+
     @app.get("/api/services")
     async def list_services(response: Response):
         """Read-only catalogue from the last Docker scan plus manual links; no machine is contacted."""
         response.headers["Cache-Control"] = "no-store"
         return services_view()
+
+    @app.get("/api/services/availability")
+    async def service_availability(response: Response, service_id: str = Query(..., min_length=1, max_length=512)):
+        """Availability history for one card (opt-in with services.availability.enabled; display-only)."""
+        response.headers["Cache-Control"] = "no-store"
+        sid = service_id.strip()
+        if not SERVICE_ID.fullmatch(sid):
+            raise HTTPException(400, "invalid service id")
+        entry = next((item for item in services_view().services if item.id == sid), None)
+        if entry is None:
+            raise HTTPException(404, "unknown service")
+        return availability.detail_for(entry)
 
     icon_dir = (Path(cfg.state_file).parent if cfg.state_file else paths.config.parent) / "icons"
     icons = IconCache(icon_dir, enabled=cfg.services.icons)

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fleetdeck</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=97">
+  <link rel="stylesheet" href="/static/style.css?v=98">
   <script src="/static/theme.js?v=12"></script>
 </head>
 <body class="dashboard-page">
@@ -203,6 +203,14 @@
     </form>
   </dialog>
 
+  <dialog id="availability-dialog" aria-labelledby="availability-title">
+    <form method="dialog">
+      <h3 id="availability-title">Availability</h3>
+      <div id="availability-body"></div>
+      <menu><button value="close" class="primary">Close</button></menu>
+    </form>
+  </dialog>
+
   <dialog id="cmd-dialog">
     <form id="cmd-form" method="dialog">
       <h3 id="cmd-title">Update command</h3>
@@ -258,7 +266,7 @@
   <script src="/static/format.js?v=1"></script>
   <script src="/static/tools.js?v=1"></script>
   <script src="/static/containers.js?v=34"></script>
-  <script src="/static/services.js?v=17"></script>
+  <script src="/static/services.js?v=18"></script>
   <script src="/static/app.js?v=73"></script>
   <script src="/static/console.js?v=2"></script>
 </body>

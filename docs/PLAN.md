@@ -54,4 +54,5 @@ Goal: a single self-hosted dashboard for managing a homelab. OS updates come fir
 - [x] Read Caddyfile routes for Caddyfile-based proxies
 - [x] Compare multi-platform images by index **and** platform-manifest digest, using the running container's image as well as the tag, so current images are never reported as updates
 - [x] Move a service to another group from its card (stored in the dashboard database; *Automatic* restores the label/image group)
+- [x] Opt-in, display-only availability probes for visible cards: 24 h and 7 d uptime with hourly history in a dialog (config-only; no alerts or update decisions)
 

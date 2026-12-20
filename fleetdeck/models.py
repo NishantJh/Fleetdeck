@@ -271,6 +271,75 @@ class ServiceLink(BaseModel):
     label: str = ""
 
 
+AvailabilityState = Literal["up", "down", "unknown"]
+
+
+class ProbeSample(BaseModel):
+    """One availability probe of a service URL. Display-only: never used for alerts or update decisions."""
+
+    checked_at: datetime
+    ok: bool
+    status_code: int | None = None
+    error: str | None = None
+    latency_ms: int | None = None
+
+
+class ServiceAvailability(BaseModel):
+    """Compact availability summary shown on a Services card (when services.availability is on)."""
+
+    url: str
+    state: AvailabilityState = "unknown"
+    # Percent 0-100 over the last 24 hours (raw samples) and 7 days (hourly rollups); None: no samples yet.
+    uptime_24h: float | None = None
+    uptime_7d: float | None = None
+    samples_24h: int = 0
+    samples_7d: int = 0
+    last_checked_at: datetime | None = None
+
+
+class AvailabilityBucket(BaseModel):
+    """One hour of probe results for the availability dialog."""
+
+    start: datetime
+    up: int = 0
+    total: int = 0
+
+    @computed_field
+    @property
+    def state(self) -> Literal["empty", "up", "down", "partial"]:
+        if self.total <= 0:
+            return "empty"
+        if self.up >= self.total:
+            return "up"
+        if self.up <= 0:
+            return "down"
+        return "partial"
+
+
+class ServiceAvailabilityDetail(BaseModel):
+    """Full availability history for one Services card: 24 hourly buckets plus 24 h / 7 d totals."""
+
+    service_id: str
+    name: str
+    url: str = ""
+    enabled: bool = False
+    state: AvailabilityState = "unknown"
+    uptime_24h: float | None = None
+    uptime_7d: float | None = None
+    samples_24h: int = 0
+    samples_7d: int = 0
+    last_checked_at: datetime | None = None
+    last_status_code: int | None = None
+    last_error: str | None = None
+    last_latency_ms: int | None = None
+    # First retained sample or hourly rollup for this (service, url); URL changes start a new history.
+    since: datetime | None = None
+    interval: int = 300
+    timeout: float = 5.0
+    keep_days: int = 30
+    buckets: list[AvailabilityBucket] = Field(default_factory=list)
+
+
 class ServiceEntry(BaseModel):
     """One card in the Services tab, derived from the last Docker scan or from services.links."""
 
@@ -299,6 +368,8 @@ class ServiceEntry(BaseModel):
     update: bool = False
     # Icon slug in the dashboard-icons set, e.g. "plex"; "" shows the letter.
     icon: str = ""
+    # Opt-in probe history summary (None: services.availability is off or the card has no link to probe).
+    availability: ServiceAvailability | None = None
 
 
 class SourceStatus(BaseModel):

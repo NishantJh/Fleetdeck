@@ -19,7 +19,7 @@ get notified when something needs attention, and open every service's own UI fro
 * Checks and updates Proxmox VE (hosts, LXCs and VMs), Incus, and plain Linux machines such as a Raspberry Pi or VPS.
 * Shows pending packages and reboots, updates on demand, and streams each job's output to the Activity panel.
 * Takes snapshots before upgrades and updates Docker Compose stacks.
-* A services catalogue that links to each app's UI through Caddy, Traefik or nginx-proxy labels, a Caddyfile, or a published port, grouped by category you can change per card.
+* A services catalogue that links to each app's UI through Caddy, Traefik or nginx-proxy labels, a Caddyfile, or a published port, grouped by category you can change per card. Optional, opt-in availability probes show each card's uptime history.
 * Checks on a schedule and sends notifications through ntfy, Gotify, Discord, Telegram or a JSON webhook.
 * Shows when each machine was last backed up, and can back up the settings of a host.
 
