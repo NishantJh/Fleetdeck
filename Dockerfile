@@ -9,14 +9,18 @@ ARG BASE_REGISTRY=mirror.gcr.io/library
 FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.5-alpine AS wireproxy
 ARG TARGETOS
 ARG TARGETARCH
-RUN apk add --no-cache git
-RUN git clone https://github.com/windtf/wireproxy /src \
- && git -C /src checkout --detach 31a9a34498267d7fb8aeff05aba79d929b15eb39
-WORKDIR /src
-RUN go get golang.org/x/net@v0.64.0 \
- && go mod tidy
-# Build on the build machine and cross-compile: no QEMU emulation of the Go compiler for arm64.
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/wireproxy ./cmd/wireproxy
+# One layer, cleaned up after the build: source, module and Go caches are not kept in the exported
+# build cache, which otherwise uploads gigabytes on every cache miss.
+RUN apk add --no-cache git \
+ && git init /src \
+ && git -C /src remote add origin https://github.com/windtf/wireproxy \
+ && git -C /src fetch --depth 1 origin 31a9a34498267d7fb8aeff05aba79d929b15eb39 \
+ && git -C /src checkout --detach FETCH_HEAD \
+ && cd /src \
+ && go get golang.org/x/net@v0.64.0 \
+ && go mod tidy \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/wireproxy ./cmd/wireproxy \
+ && rm -rf /src /go/pkg/mod /root/.cache/go-build
 
 # Trivy: scans Docker images for vulnerabilities when security.scan_images is on (fleetdeck/vulnscan.py). It runs
 # here in the dashboard's container, never on a machine. Built from source at the v0.77.0 commit with a patched
@@ -26,14 +30,18 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.5-alpine AS trivy
 ARG TARGETOS
 ARG TARGETARCH
-RUN apk add --no-cache git
-RUN git clone https://github.com/aquasecurity/trivy /src \
- && git -C /src checkout --detach 4443afacf0ed5869ea54462418ba06d9aaecdc0d
-WORKDIR /src
-RUN go get golang.org/x/net@v0.64.0 \
- && go mod tidy
-# Build on the build machine and cross-compile: no QEMU emulation of the Go compiler for arm64.
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/trivy ./cmd/trivy
+# One layer, cleaned up after the build: source, module and Go caches are not kept in the exported
+# build cache, which otherwise uploads gigabytes on every cache miss.
+RUN apk add --no-cache git \
+ && git init /src \
+ && git -C /src remote add origin https://github.com/aquasecurity/trivy \
+ && git -C /src fetch --depth 1 origin 4443afacf0ed5869ea54462418ba06d9aaecdc0d \
+ && git -C /src checkout --detach FETCH_HEAD \
+ && cd /src \
+ && go get golang.org/x/net@v0.64.0 \
+ && go mod tidy \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/trivy ./cmd/trivy \
+ && rm -rf /src /go/pkg/mod /root/.cache/go-build
 
 FROM ${BASE_REGISTRY}/python:3.12-slim
 COPY --from=wireproxy /out/wireproxy /usr/local/bin/wireproxy
