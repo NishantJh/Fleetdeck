@@ -6,28 +6,34 @@
 # --build-arg BASE_REGISTRY=docker.io/library to pull from Docker Hub directly.
 ARG BASE_REGISTRY=mirror.gcr.io/library
 
-FROM ${BASE_REGISTRY}/golang:1.27.5-alpine AS wireproxy
+FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.5-alpine AS wireproxy
+ARG TARGETOS
+ARG TARGETARCH
 RUN apk add --no-cache git
 RUN git clone https://github.com/windtf/wireproxy /src \
  && git -C /src checkout --detach 31a9a34498267d7fb8aeff05aba79d929b15eb39
 WORKDIR /src
 RUN go get golang.org/x/net@v0.64.0 \
  && go mod tidy
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wireproxy ./cmd/wireproxy
+# Build on the build machine and cross-compile: no QEMU emulation of the Go compiler for arm64.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/wireproxy ./cmd/wireproxy
 
 # Trivy: scans Docker images for vulnerabilities when security.scan_images is on (fleetdeck/vulnscan.py). It runs
 # here in the dashboard's container, never on a machine. Built from source at the v0.77.0 commit with a patched
 # Go toolchain and golang.org/x/net: the published 0.77.0 binary is built with Go 1.27.4 and x/net 0.62.0, which
 # have High vulnerabilities. 0.77.0 is not one of the versions hit by the March 2026 supply-chain compromise
 # (GHSA-69fq-xp46-6x23: 0.69.4 to 0.69.6). Drop this build stage once a newer release ships the fixes.
-FROM ${BASE_REGISTRY}/golang:1.27.5-alpine AS trivy
+FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.5-alpine AS trivy
+ARG TARGETOS
+ARG TARGETARCH
 RUN apk add --no-cache git
 RUN git clone https://github.com/aquasecurity/trivy /src \
  && git -C /src checkout --detach 4443afacf0ed5869ea54462418ba06d9aaecdc0d
 WORKDIR /src
 RUN go get golang.org/x/net@v0.64.0 \
  && go mod tidy
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/trivy ./cmd/trivy
+# Build on the build machine and cross-compile: no QEMU emulation of the Go compiler for arm64.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/trivy ./cmd/trivy
 
 FROM ${BASE_REGISTRY}/python:3.12-slim
 COPY --from=wireproxy /out/wireproxy /usr/local/bin/wireproxy
