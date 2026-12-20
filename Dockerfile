@@ -1,22 +1,51 @@
 # wireproxy: a userspace WireGuard client, for tunnels to machines the dashboard can't reach
-# directly (fleetdeck/tunnels.py). Built from source at a pinned version; the Go module proxy and
-# checksum database verify what is fetched.
+# directly (fleetdeck/tunnels.py). Built from source at a pinned commit; the Go module proxy and
+# checksum database verify what is fetched. golang.org/x/net is raised to a patched version because
+# wireproxy v1.1.3's go.mod still selects one with known High vulnerabilities.
 # Base images come from a Docker Hub mirror (Docker Hub rate-limits CI pulls with 429). Override with
 # --build-arg BASE_REGISTRY=docker.io/library to pull from Docker Hub directly.
 ARG BASE_REGISTRY=mirror.gcr.io/library
 
-FROM ${BASE_REGISTRY}/golang:1.26-alpine AS wireproxy
-RUN CGO_ENABLED=0 go install -trimpath -ldflags="-s -w" github.com/windtf/wireproxy/cmd/wireproxy@v1.1.3
+FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.5-alpine AS wireproxy
+ARG TARGETOS
+ARG TARGETARCH
+# One layer, cleaned up after the build: source, module and Go caches are not kept in the exported
+# build cache, which otherwise uploads gigabytes on every cache miss.
+RUN apk add --no-cache git \
+ && git init /src \
+ && git -C /src remote add origin https://github.com/windtf/wireproxy \
+ && git -C /src fetch --depth 1 origin 31a9a34498267d7fb8aeff05aba79d929b15eb39 \
+ && git -C /src checkout --detach FETCH_HEAD \
+ && cd /src \
+ && go get golang.org/x/net@v0.64.0 \
+ && go mod tidy \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/wireproxy ./cmd/wireproxy \
+ && rm -rf /src /go/pkg/mod /root/.cache/go-build
 
 # Trivy: scans Docker images for vulnerabilities when security.scan_images is on (fleetdeck/vulnscan.py). It runs
-# here in the dashboard's container, never on a machine. Pinned by version and by the multi-arch index digest
-# (0.76.2, published 2026-11-05; not one of the versions hit by the March 2026 supply-chain compromise,
-# GHSA-69fq-xp46-6x23: 0.69.4 to 0.69.6). Dependabot proposes newer versions after a 7-day cooldown.
-FROM aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 AS trivy
+# here in the dashboard's container, never on a machine. Built from source at the v0.77.0 commit with a patched
+# Go toolchain and golang.org/x/net: the published 0.77.0 binary is built with Go 1.27.4 and x/net 0.62.0, which
+# have High vulnerabilities. 0.77.0 is not one of the versions hit by the March 2026 supply-chain compromise
+# (GHSA-69fq-xp46-6x23: 0.69.4 to 0.69.6). Drop this build stage once a newer release ships the fixes.
+FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.5-alpine AS trivy
+ARG TARGETOS
+ARG TARGETARCH
+# One layer, cleaned up after the build: source, module and Go caches are not kept in the exported
+# build cache, which otherwise uploads gigabytes on every cache miss.
+RUN apk add --no-cache git \
+ && git init /src \
+ && git -C /src remote add origin https://github.com/aquasecurity/trivy \
+ && git -C /src fetch --depth 1 origin 4443afacf0ed5869ea54462418ba06d9aaecdc0d \
+ && git -C /src checkout --detach FETCH_HEAD \
+ && cd /src \
+ && go get golang.org/x/net@v0.64.0 \
+ && go mod tidy \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/trivy ./cmd/trivy \
+ && rm -rf /src /go/pkg/mod /root/.cache/go-build
 
 FROM ${BASE_REGISTRY}/python:3.12-slim
-COPY --from=wireproxy /go/bin/wireproxy /usr/local/bin/wireproxy
-COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+COPY --from=wireproxy /out/wireproxy /usr/local/bin/wireproxy
+COPY --from=trivy /out/trivy /usr/local/bin/trivy
 # age: encrypts host config backups saved on the dashboard (backup_age_recipient).
 RUN apt-get update && apt-get install -y --no-install-recommends age \
  && rm -rf /var/lib/apt/lists/*
