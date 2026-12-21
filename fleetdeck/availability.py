@@ -228,6 +228,11 @@ class AvailabilityMonitor:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
+    async def restart(self) -> None:
+        """Apply a changed config now: stop the loop and start it again if probes are on."""
+        await self.stop()
+        self.start()
+
     async def _loop(self) -> None:
         await asyncio.sleep(FIRST_PROBE_DELAY)
         while True:
