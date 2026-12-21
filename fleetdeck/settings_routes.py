@@ -17,7 +17,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import asyncssh
@@ -26,7 +26,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
 from . import onboarding as ob
-from .config import AppConfig, NotifyConfig, ScheduleConfig, ServiceSource
+from .config import AppConfig, AvailabilityConfig, NotifyConfig, ScheduleConfig, ServiceSource
 from .console import _trusted, client_ip, is_secure, network_problem
 from .notify import Notifier
 from .secrets_migrate import find_plaintext, migrate
@@ -67,11 +67,21 @@ class SourceIn(BaseModel):
     portainer_endpoint: int | None = Field(None, ge=1)
 
 
+class AvailabilityIn(BaseModel):
+    """Availability history fields from the Services form. An omitted or null field keeps its saved value."""
+
+    enabled: Any = None
+    interval: Any = None
+    timeout: Any = None
+    keep_days: Any = None
+
+
 class ServicesIn(BaseModel):
     revision: str
     enabled: bool = True
     show_stopped: bool = False
     icons: bool = True
+    availability: AvailabilityIn | None = None
     addresses: dict[str, str] = Field(default_factory=dict, max_length=100)
     sources: list[SourceIn] = Field(default_factory=list, max_length=20)
 
@@ -566,6 +576,23 @@ def source_entry(req: SourceIn, old: dict | None, paths: ob.Paths, put: Callable
     return e
 
 
+def apply_availability(services: dict, incoming: AvailabilityIn) -> None:
+    """Validate the availability form and write it back in normalized form.
+
+    Fields the form leaves out keep their saved values, and keys the form does not know about are kept.
+    """
+    old = services.get("availability")
+    merged = dict(old) if isinstance(old, dict) else {}
+    merged.update(incoming.model_dump(exclude_none=True))
+    try:
+        cfg = AvailabilityConfig.model_validate(merged)
+    except ValidationError as e:
+        detail = "; ".join(str(x["msg"]).removeprefix("Value error, ") for x in e.errors())
+        raise FormError(f"Availability history: {detail}") from None
+    merged.update(enabled=cfg.enabled, interval=cfg.interval, timeout=cfg.timeout, keep_days=cfg.keep_days)
+    services["availability"] = merged
+
+
 def apply_services(raw: dict, req: ServicesIn, paths: ob.Paths, put: Callable[[str, str], str]) -> dict:
     data = deepcopy(raw)
     services = data.get("services") or {}
@@ -588,6 +615,8 @@ def apply_services(raw: dict, req: ServicesIn, paths: ob.Paths, put: Callable[[s
         services.pop("icons", None)
     else:
         services["icons"] = False
+    if req.availability is not None:
+        apply_availability(services, req.availability)
     _put(services, "addresses", {k.strip(): v.strip() for k, v in req.addresses.items() if k.strip() and v.strip()})
     if services:
         data["services"] = services
@@ -684,12 +713,19 @@ def add_settings_routes(
         if first_run:
             raise HTTPException(409, "create the admin login first")
         s = (await asyncio.to_thread(on_disk)).services
+        a = s.availability
         return {
             "revision": hashlib.sha256(text().encode()).hexdigest(),
             "writable": paths.writable(),
             "enabled": s.enabled,
             "show_stopped": s.show_stopped,
             "icons": s.icons,
+            "availability": {
+                "enabled": a.enabled,
+                "interval": a.interval,
+                "timeout": a.timeout,
+                "keep_days": a.keep_days,
+            },
             "addresses": s.addresses,
             "sources": [source_view(x) for x in s.sources],
         }
@@ -723,10 +759,14 @@ def add_settings_routes(
                 _rollback(written)
                 raise HTTPException(400, _form_message(e)) from None
         # Services are read on every request: apply without a restart.
+        old_availability = cfg.services.availability
         cfg.services = validated.services
         sources = getattr(app.state, "sources", None)
         if sources is not None and not sources.fake:
             sources.reload(validated.services.sources)
+        availability = getattr(app.state, "availability", None)
+        if availability is not None and validated.services.availability != old_availability:
+            await availability.restart()
         # The browser keeps one revision for every Settings form: a save here must not make the others
         # look stale, so return the revision its next save has to use.
         return {"saved": True, "revision": _revision()}

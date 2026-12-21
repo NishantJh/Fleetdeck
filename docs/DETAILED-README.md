@@ -575,7 +575,7 @@ dashboard-icons set. The only time a service link is contacted is when availabil
 
 ### Availability history
 
-Availability probes are **off by default**. Turn them on in `config.yaml`:
+Availability probes are **off by default**. Turn them on in **Settings → Services → Availability history** (or in `config.yaml`):
 
 ```yaml
 services:
@@ -599,8 +599,8 @@ that hour were up and some down). Raw probe samples are kept for 48 hours and us
 rollups are kept for `keep_days` and used for the 7-day figure (the last 7 days are reported). History is keyed by
 card id and URL, so changing a card's link starts a fresh history. Without a `state_file`, history lives only in memory
 until the dashboard restarts. `GET /api/services/availability?service_id=...` returns the same detail, including when
-probes are off (`enabled: false` with any stored history). The availability block is config-only; the Settings form
-leaves it untouched when it saves Services.
+probes are off (`enabled: false` with any stored history). The Settings form saves the same `services.availability`
+block and applies changes live without a restart; keys it does not know about are kept.
 
 ## Settings
 

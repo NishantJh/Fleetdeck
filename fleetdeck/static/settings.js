@@ -100,6 +100,18 @@ window.FleetdeckSettings = (() => {
     stopped.checked = data.show_stopped;
     const icons = h("input", { type: "checkbox" });
     icons.checked = data.icons !== false;
+    const avail = data.availability || { enabled: false, interval: 300, timeout: 5, keep_days: 30 };
+    const availEnabled = h("input", { type: "checkbox" });
+    availEnabled.checked = !!avail.enabled;
+    const duration = (seconds) => {
+      if (seconds % 86400 === 0) return `${seconds / 86400}d`;
+      if (seconds % 3600 === 0) return `${seconds / 3600}h`;
+      if (seconds % 60 === 0) return `${seconds / 60}m`;
+      return `${seconds}s`;
+    };
+    const availInterval = h("input", { type: "text", value: duration(avail.interval), placeholder: "5m", autocomplete: "off", spellcheck: "false" });
+    const availTimeout = h("input", { type: "number", value: avail.timeout, min: 1, max: 30, step: "any" });
+    const availKeep = h("input", { type: "number", value: avail.keep_days, min: 7, max: 365, step: 1 });
     const addresses = h("textarea", { rows: 3, spellcheck: "false", placeholder: "machine name = address your browser uses" });
     addresses.value = Object.entries(data.addresses).map(([k, v]) => `${k} = ${v}`).join("\n");
     const cards = [];
@@ -125,8 +137,12 @@ window.FleetdeckSettings = (() => {
       }
       try {
         const r = await api("/api/settings/services", { method: "PUT", body: JSON.stringify({
-          revision: useRevision(data.revision), enabled: enabled.checked, show_stopped: stopped.checked, icons: icons.checked, addresses: map,
-          sources: cards.map((c) => c.value()) }) });
+          revision: useRevision(data.revision), enabled: enabled.checked, show_stopped: stopped.checked, icons: icons.checked,
+          availability: {
+            enabled: availEnabled.checked, interval: availInterval.value.trim(),
+            timeout: Number(availTimeout.value), keep_days: Number(availKeep.value),
+          },
+          addresses: map, sources: cards.map((c) => c.value()) }) });
         savedRevision(r.revision);
         root.replaceChildren();
         await mountServices(root, api, "Saved. Applies now.");
@@ -138,6 +154,13 @@ window.FleetdeckSettings = (() => {
       check("Show the Services tab", enabled),
       check("Show stopped containers (dimmed)", stopped),
       check("Download app icons (once, from the dashboard-icons set; off shows letters)", icons),
+      h("h3", {}, "Availability history"),
+      check("Record service availability history", availEnabled),
+      h("p", { class: "muted small" }, "Checks each visible service card's main link with a short HTTP request. 2xx, 3xx and login walls (401/403) count as up. Display-only: no alerts, restarts or updates."),
+      h("div", { class: "form-grid" },
+        field("Probe every", availInterval, "Duration such as 5m or 1h (60 s to 1 day)."),
+        field("Probe timeout (seconds)", availTimeout, "1 to 30."),
+        field("Keep history for (days)", availKeep, "7 to 365. The last 7 days are shown.")),
       h("h3", {}, "Other machines (services only)"),
       sourcesBox,
       h("div", { class: "row" }, h("button", { type: "button", onclick: () => add(blank()) }, "Add a machine")),

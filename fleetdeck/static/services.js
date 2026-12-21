@@ -202,9 +202,9 @@ function availabilityMarkup(data) {
     : `<p class="muted">This card has no http(s) link to probe yet.</p>`;
   const off = data.enabled
     ? ""
-    : `<p class="avail-off">Availability probes are off. Set <code>services.availability.enabled: true</code> in <code>config.yaml</code> and restart Fleetdeck to collect them.</p>`;
+    : `<p class="avail-off">Availability probes are off. Turn them on in <a href="/settings#services">Settings → Services</a> under Availability history.</p>`;
   const empty = !data.last_checked_at && !data.samples_7d
-    ? `<p class="muted avail-notes">No probes yet. The first probe runs shortly after start-up; the chart fills in as results arrive.</p>`
+    ? `<p class="muted avail-notes">No probes yet. The first probe runs shortly after probes are turned on; the chart fills in as results arrive.</p>`
     : "";
   const since = data.since ? `<p class="muted avail-notes">History since ${esc(new Date(data.since).toLocaleString())}.</p>` : "";
   return `${url}${off}

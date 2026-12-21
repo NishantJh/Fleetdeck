@@ -406,6 +406,101 @@ def test_services_off_and_icons_off_are_saved(app_client):
     assert saved["enabled"] is False and saved["icons"] is False
 
 
+def test_services_availability_round_trip_and_live_monitor(app_client):
+    c, path = app_client
+    cur = c.get("/api/settings/services").json()
+    assert cur["availability"] == {"enabled": False, "interval": 300, "timeout": 5.0, "keep_days": 30}
+    monitor = c.app.state.availability
+    assert monitor._task is None
+    src = {**cur["sources"][0], "previous_name": "Old"}
+    r = c.put(
+        "/api/settings/services",
+        json=body(
+            cur["revision"],
+            [src],
+            availability={"enabled": True, "interval": "10m", "timeout": 3, "keep_days": 14},
+        ),
+    )
+    assert r.status_code == 200, r.text
+    saved = yaml.safe_load(path.read_text())["services"]["availability"]
+    assert saved == {"enabled": True, "interval": 600, "timeout": 3.0, "keep_days": 14}
+    assert c.get("/api/settings/services").json()["availability"] == {
+        "enabled": True,
+        "interval": 600,
+        "timeout": 3.0,
+        "keep_days": 14,
+    }
+    first_task = monitor._task
+    assert first_task is not None and not first_task.done()
+    # A changed interval restarts the loop; an unrelated Services save leaves it alone.
+    cur = c.get("/api/settings/services").json()
+    r = c.put("/api/settings/services", json=body(cur["revision"], [src], show_stopped=True))
+    assert r.status_code == 200, r.text
+    assert monitor._task is first_task
+    cur = c.get("/api/settings/services").json()
+    r = c.put(
+        "/api/settings/services",
+        json=body(
+            cur["revision"],
+            [src],
+            availability={"enabled": True, "interval": "20m", "timeout": 3, "keep_days": 14},
+        ),
+    )
+    assert r.status_code == 200, r.text
+    assert monitor._task is not None and monitor._task is not first_task
+    assert first_task.cancelled()
+    # Turning it off stops the loop again.
+    cur = c.get("/api/settings/services").json()
+    r = c.put(
+        "/api/settings/services",
+        json=body(
+            cur["revision"],
+            [src],
+            availability={"enabled": False, "interval": "20m", "timeout": 3, "keep_days": 14},
+        ),
+    )
+    assert r.status_code == 200, r.text
+    assert monitor._task is None
+
+
+def test_services_availability_partial_update_keeps_saved_values_and_extra_keys(app_client):
+    c, path = app_client
+    data = yaml.safe_load(path.read_text())
+    data["services"]["availability"] = {
+        "enabled": True,
+        "interval": "10m",
+        "timeout": 3,
+        "keep_days": 14,
+        "note": "mine",
+    }
+    path.write_text(yaml.safe_dump(data))
+    cur = c.get("/api/settings/services").json()
+    src = {**cur["sources"][0], "previous_name": "Old"}
+    r = c.put("/api/settings/services", json=body(cur["revision"], [src], availability={"enabled": False}))
+    assert r.status_code == 200, r.text
+    saved = yaml.safe_load(path.read_text())["services"]["availability"]
+    assert saved == {"enabled": False, "interval": 600, "timeout": 3.0, "keep_days": 14, "note": "mine"}
+
+
+def test_services_availability_invalid_is_rejected(app_client):
+    c, path = app_client
+    before = path.read_text()
+    cur = c.get("/api/settings/services").json()
+    src = {**cur["sources"][0], "previous_name": "Old"}
+    r = c.put(
+        "/api/settings/services",
+        json=body(cur["revision"], [src], availability={"enabled": True, "interval": "soon"}),
+    )
+    assert r.status_code == 400 and "Availability history" in r.json()["detail"]
+    assert path.read_text() == before
+    r = c.put(
+        "/api/settings/services",
+        json=body(cur["revision"], [src], availability={"enabled": True, "timeout": 0}),
+    )
+    assert r.status_code == 400 and "Availability history" in r.json()["detail"]
+    assert path.read_text() == before
+
+
 def _guarded(c, section, **kw):
     cur = c.get(f"/api/settings/{section}").json()
     return {**cur, "password": "pw", **kw}
