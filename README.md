@@ -1,6 +1,7 @@
 # Fleetdeck
 
 <p align="center">
+  <a href="https://github.com/NishantJh/Fleetdeck/stargazers"><img src="https://img.shields.io/github/stars/NishantJh/Fleetdeck?style=for-the-badge&logo=github&logoColor=white&label=stars&color=f5c542" alt="GitHub stars" height="36"></a>
   <a href="https://github.com/NishantJh/Fleetdeck/releases/latest"><img src="https://img.shields.io/github/v/release/NishantJh/Fleetdeck?style=for-the-badge&logo=github&logoColor=white&label=release&color=2ea043" alt="Latest release" height="36"></a>
   <a href="https://github.com/NishantJh/Fleetdeck/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NishantJh/Fleetdeck/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI status" height="36"></a>
   <a href="https://github.com/NishantJh/Fleetdeck/actions/workflows/image.yml"><img src="https://img.shields.io/github/actions/workflow/status/NishantJh/Fleetdeck/image.yml?branch=main&style=for-the-badge&logo=docker&logoColor=white&label=image" alt="Image build status" height="36"></a>
