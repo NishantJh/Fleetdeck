@@ -44,6 +44,10 @@ RUN apk add --no-cache git \
  && rm -rf /src /go/pkg/mod /root/.cache/go-build
 
 FROM ${BASE_REGISTRY}/python:3.12-slim
+# Release version shown in the dashboard and recorded by self-update. The Image workflow passes the tag
+# (e.g. 2.7.2) or a dev version for main builds; a local build falls back to the package metadata.
+ARG FLEETDECK_VERSION=dev
+ENV FLEETDECK_VERSION=${FLEETDECK_VERSION}
 COPY --from=wireproxy /out/wireproxy /usr/local/bin/wireproxy
 COPY --from=trivy /out/trivy /usr/local/bin/trivy
 # age: encrypts host config backups saved on the dashboard (backup_age_recipient).
