@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://github.com/NishantJh/Fleetdeck/pkgs/container/fleetdeck"><img src="https://img.shields.io/badge/ghcr.io-fleetdeck-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Container image: ghcr.io/nishantjh/fleetdeck" height="36"></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" height="36"></a>
   <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64-6DB33F?style=for-the-badge&logo=linux&logoColor=white" alt="Platforms: linux/amd64 and linux/arm64" height="36">
   <a href="https://github.com/sponsors/NishantJh"><img src="https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub Sponsors" height="36"></a>
 </p>
