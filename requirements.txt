@@ -15,9 +15,9 @@ anyio==4.16.0 \
     #   httpx
     #   starlette
     #   watchfiles
-asyncssh==2.24.2 \
-    --hash=sha256:2e580c8a03a39f1d0e02b29b9cfd0a26ef8f0fd1c262dc5305ecd0e9a80d7db8 \
-    --hash=sha256:d55e313d66717a697d940f55adf5eeef7d740b4b7d177fe004212ee98e337bef
+asyncssh==2.25.0 \
+    --hash=sha256:2626c70f7af6f1fece861d5cd00126cf438746f3df5260faf60c4a2dbc2b3cb4 \
+    --hash=sha256:361d3021960ad426a9fca3d2f07d3afbced6f4aa7d29f3c8148ac829a4fdb789
     # via fleetdeck (pyproject.toml)
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
