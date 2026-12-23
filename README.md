@@ -1,5 +1,19 @@
 # Fleetdeck
 
+<p align="center">
+  <a href="https://github.com/NishantJh/Fleetdeck/releases/latest"><img src="https://img.shields.io/github/v/release/NishantJh/Fleetdeck?style=for-the-badge&logo=github&logoColor=white&label=release&color=2ea043" alt="Latest release" height="36"></a>
+  <a href="https://github.com/NishantJh/Fleetdeck/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NishantJh/Fleetdeck/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI status" height="36"></a>
+  <a href="https://github.com/NishantJh/Fleetdeck/actions/workflows/image.yml"><img src="https://img.shields.io/github/actions/workflow/status/NishantJh/Fleetdeck/image.yml?branch=main&style=for-the-badge&logo=docker&logoColor=white&label=image" alt="Image build status" height="36"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/NishantJh/Fleetdeck?style=for-the-badge&color=blue" alt="License: GPL-3.0" height="36"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/NishantJh/Fleetdeck/pkgs/container/fleetdeck"><img src="https://img.shields.io/badge/ghcr.io-fleetdeck-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Container image: ghcr.io/nishantjh/fleetdeck" height="36"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.11+" height="36"></a>
+  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64-6DB33F?style=for-the-badge&logo=linux&logoColor=white" alt="Platforms: linux/amd64 and linux/arm64" height="36">
+  <a href="https://github.com/sponsors/NishantJh"><img src="https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub Sponsors" height="36"></a>
+</p>
+
 > **Built with help from Claude Code, tested on real homelab hardware.** It has been run on a Proxmox VE host
 > with Proxmox Backup Server, an Incus host, a Raspberry Pi 4 and an Ubuntu VPS. CI runs the linter and the
 > test suite on every change, and the owner approves each merge. It has **not** had an independent security
