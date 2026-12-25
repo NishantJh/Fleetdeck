@@ -101,8 +101,8 @@ Ruff: line length 120, rules E, F, W, I, UP, B. Run `ruff format .` before commi
 
 ## Images and releases
 
-- `main` pushes build `ghcr.io/nishantjh/fleetdeck:latest` and `:sha-…`.
-- A git tag `v*` publishes the semver tags. Use three-part versions such as `v1.2.3`, which give `:1.2.3`, `:1.2`, `:1`.
+- `main` pushes build `ghcr.io/nishantjh/fleetdeck:edge` and `:sha-…`.
+- A git tag `v*` publishes the semver tags and `:latest`. Use three-part versions such as `v1.2.3`, which give `:1.2.3`, `:1.2`, `:1`.
 - The old `homelab-manager` image name also gets tags as an alias.
 
 ## Rules
