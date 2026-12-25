@@ -446,7 +446,7 @@ function render() {
       firstGuest: index === firstGuest,
       lastGuest: index === lastGuest,
       context: !!state.filter && !matchesKpi(v, state.filter),
-    }, mobile); return mobile ? content : `<tbody class="machine-rows" data-machine-group="${esc(v.target.id)}">${content}</tbody>`; }).join("");
+    }, mobile); return mobile ? `<div class="mc-node${guestIndexes.includes(index) && g.rows.length > guestIndexes.length ? ` is-guest${index === lastGuest ? " is-last" : ""}` : ""}">${content}</div>` : `<tbody class="machine-rows" data-machine-group="${esc(v.target.id)}">${content}</tbody>`; }).join("");
     if (mobile) return `<section class="group"><div class="group-head"><span class="chip">${PLATFORM[g.platform] || g.platform}</span> ${esc(g.title)}</div><div class="mc-stack">${rows}</div></section>`;
     return `
     <div class="group">

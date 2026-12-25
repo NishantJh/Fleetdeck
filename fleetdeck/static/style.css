@@ -804,6 +804,12 @@ a.brand { color: var(--text); text-decoration: none; }
 .dashboard-page .mobile-layout .group { background: transparent; border: 0; box-shadow: none; }
 .dashboard-page .mobile-layout .group-head { border: 0; padding: 12px 0; }
 .mc-stack { display: grid; gap: 8px; }
+/* The same host-to-guest tree as the desktop table: a trunk beside the cards, with a branch to each guest's status dot. */
+.mc-node { position: relative; min-width: 0; --tree-color: color-mix(in srgb, var(--accent) 62%, var(--border-strong)); }
+.mc-node > * + * { margin-top: 8px; }
+.mc-node.is-guest { padding-left: 20px; }
+.mc-node.is-guest::before { content: ""; position: absolute; left: 8px; top: -8px; width: 12px; height: 35px; border-left: 2px solid var(--tree-color); border-bottom: 2px solid var(--tree-color); border-bottom-left-radius: 11px; pointer-events: none; }
+.mc-node.is-guest:not(.is-last)::after { content: ""; position: absolute; left: 8px; top: -8px; bottom: 0; width: 2px; background: var(--tree-color); pointer-events: none; }
 .mc-card { position: relative; display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
 .mc-header { display: contents; }
 .mc-card .machine-main { grid-column: 1; grid-row: 1; }
