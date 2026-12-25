@@ -302,6 +302,11 @@ class Store:
         self.db.execute("DELETE FROM service_probes WHERE checked_at < ?", (_stamp(raw_before),))
         self.db.execute("DELETE FROM service_probe_rollups WHERE hour < ?", (_stamp(rollups_before),))
 
+    def clear_service_probes(self, service_id: str, url: str) -> None:
+        """Forget the probe history of one service link."""
+        for table in ("service_probes", "service_probe_rollups"):
+            self.db.execute(f"DELETE FROM {table} WHERE service_id = ? AND url = ?", (service_id, url))
+
     def latest_service_probe(self, service_id: str, url: str) -> ProbeSample | None:
         row = self.db.execute(
             "SELECT checked_at, ok, status_code, error, latency_ms FROM service_probes"

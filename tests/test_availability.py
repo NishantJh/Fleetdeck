@@ -130,6 +130,48 @@ async def test_probe_url_timeout_connection_error_and_bad_url():
     assert (await probe_url("ftp://app.lan/")).ok is False
 
 
+async def test_probe_accepts_self_signed_certificates(monkeypatch):
+    seen = []
+    real = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        seen.append(kwargs.get("verify"))
+        return real(*args, transport=httpx.MockTransport(lambda request: httpx.Response(200)), **kwargs)
+
+    monkeypatch.setattr(availability_mod.httpx, "AsyncClient", client)
+    assert (await probe_url("https://app.lan/")).ok
+    cfg = AvailabilityConfig(enabled=True)
+    await AvailabilityMonitor(lambda: cfg, lambda: make_view(make_entry())).run_once()
+    assert seen == [False, False]
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_never_reached_link_is_unreachable_not_zero(tmp_path, persistent):
+    cfg = AvailabilityConfig(enabled=True)
+    entry = make_entry()
+    results = [ProbeResult(ok=False, error="Name or service not known")]
+
+    async def probe(url, timeout):
+        return results[-1]
+
+    store = Store(tmp_path / "state.db") if persistent else None
+    monitor = AvailabilityMonitor(lambda: cfg, lambda: make_view(entry), store, probe=probe)
+    await monitor.run_once()
+    summary = monitor.summary_for(entry)
+    assert summary.state == "unreachable" and summary.uptime_24h is None and summary.uptime_7d is None
+    detail = monitor.detail_for(entry)
+    assert detail.last_error == "Name or service not known" and not any(b.total for b in detail.buckets)
+
+    # The first answer drops the failures from before it; a later failure is real downtime.
+    results.append(ProbeResult(ok=True, status_code=200))
+    await monitor.run_once()
+    assert monitor.summary_for(entry).uptime_7d == 100.0
+    results.append(ProbeResult(ok=False, error="timed out"))
+    await monitor.run_once()
+    summary = monitor.summary_for(entry)
+    assert summary.state == "down" and summary.uptime_24h == 50.0
+
+
 def test_probe_targets_only_visible_ui_cards_with_http_links():
     view = make_view(
         make_entry("a", "http://a.lan/"),

@@ -273,7 +273,7 @@ class ServiceLink(BaseModel):
     label: str = ""
 
 
-AvailabilityState = Literal["up", "down", "unknown"]
+AvailabilityState = Literal["up", "down", "unknown", "unreachable"]
 
 
 class ProbeSample(BaseModel):

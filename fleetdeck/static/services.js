@@ -92,12 +92,12 @@ function formatUptime(value) {
 function availabilityChip(service) {
   const info = service.availability;
   if (!info) return "";
-  const state = ["up", "down"].includes(info.state) ? info.state : "unknown";
+  const state = ["up", "down", "unreachable"].includes(info.state) ? info.state : "unknown";
   const pct = formatUptime(info.uptime_24h);
-  const text = pct ?? (state === "up" ? "Up" : state === "down" ? "Down" : "No data");
+  const text = pct ?? ({ up: "Up", down: "Down", unreachable: "Can't check" }[state] || "No data");
   const day = formatUptime(info.uptime_7d);
-  const last = state === "up" ? "last probe up" : state === "down" ? "last probe down" : "not probed yet";
-  const range = [pct !== null ? `${pct} over 24 h` : "no probes in 24 h", day !== null ? `${day} over 7 days` : null]
+  const last = { up: "last probe up", down: "last probe down", unreachable: "Fleetdeck can't reach this link" }[state] || "not probed yet";
+  const range = state === "unreachable" ? "" : [pct !== null ? `${pct} over 24 h` : "no probes in 24 h", day !== null ? `${day} over 7 days` : null]
     .filter(Boolean).join(", ");
   const title = `Availability: ${last}${range ? ` · ${range}` : ""}. Open history.`;
   const label = `Availability history for ${service.name}: ${pct !== null ? `${pct} over the last 24 hours` : text}`;
@@ -203,15 +203,15 @@ function serviceFocusSelector(node) {
 let availabilityRequest = 0;
 
 function availabilityMarkup(data) {
-  const state = ["up", "down"].includes(data.state) ? data.state : "unknown";
-  const stateLabel = state === "up" ? "Up" : state === "down" ? "Down" : "No probes yet";
+  const state = ["up", "down", "unreachable"].includes(data.state) ? data.state : "unknown";
+  const stateLabel = { up: "Up", down: "Down", unreachable: "Can't check" }[state] || "No probes yet";
   const pct24 = formatUptime(data.uptime_24h);
   const pct7 = formatUptime(data.uptime_7d);
   const probes = (count) => `${count} probe${count === 1 ? "" : "s"}`;
   const lastBits = [];
   if (data.last_checked_at) lastBits.push(`Last probe ${ago(data.last_checked_at)}`);
   if (state === "up" && data.last_latency_ms !== null && data.last_latency_ms !== undefined) lastBits.push(`${data.last_latency_ms} ms`);
-  if (state === "down" && data.last_error) lastBits.push(data.last_error);
+  if ((state === "down" || state === "unreachable") && data.last_error) lastBits.push(data.last_error);
   const last = data.last_checked_at
     ? `<span class="muted">${esc(lastBits.join(" · "))}</span>`
     : `<span class="muted">Not probed yet</span>`;
@@ -241,14 +241,17 @@ function availabilityMarkup(data) {
   const empty = !data.last_checked_at && !data.samples_7d
     ? `<p class="muted avail-notes">No probes yet. The first probe runs shortly after probes are turned on; the chart fills in as results arrive.</p>`
     : "";
-  const since = data.since ? `<p class="muted avail-notes">History since ${esc(window.FleetdeckDates.dateTime(data.since))}.</p>` : "";
+  const unreachable = state === "unreachable"
+    ? `<p class="avail-off">Fleetdeck has never had an answer from this link, so there is no availability figure. It checks from its own container, which may resolve names and route differently from your browser.</p>`
+    : "";
+  const since = data.since && !unreachable ? `<p class="muted avail-notes">History since ${esc(window.FleetdeckDates.dateTime(data.since))}.</p>` : "";
   return `${url}${off}
     <div class="avail-top"><span class="avail-pill is-${state}"><i aria-hidden="true"></i>${stateLabel}</span>${last}</div>
     <div class="avail-stats">
       <div class="avail-stat"><b>${pct24 ?? "—"}</b><span>Last 24 hours</span><small>${probes(data.samples_24h || 0)}</small></div>
       <div class="avail-stat"><b>${pct7 ?? "—"}</b><span>Last 7 days</span><small>${probes(data.samples_7d || 0)}</small></div>
     </div>
-    ${chart}${empty}${since}
+    ${unreachable}${chart}${empty}${since}
     <p class="muted avail-notes">Probes run every ${esc(every(data.interval))} with a ${esc(data.timeout)} s timeout and are kept for ${esc(data.keep_days)} days. 2xx, 3xx and login walls (401/403) count as up. Display-only: no alerts, restarts or updates.</p>`;
 }
 

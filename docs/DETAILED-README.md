@@ -589,9 +589,10 @@ services:
 When enabled, a background loop checks each visible service card's **main** link (`links[0]`) with a short HTTP `GET`
 and does not follow redirects. Hidden cards and support containers are skipped. Responses `2xx`, `3xx`, `401` and `403`
 count as up (a login page means the service answers); other responses, timeouts and connection errors count as down.
-Probes use the dashboard's normal TLS verification, so a self-signed HTTPS certificate counts as down unless its CA is
-trusted by the dashboard's certificate store. No alert, restart or update decision reads these results: the history is
-display-only.
+Probes do not verify HTTPS certificates: they only ask whether the service answers and send it no credentials, and
+homelab UIs are often self-signed. A link that has never answered (name not found, connection refused or timed out
+from the dashboard's container) shows **Can't check** instead of a percentage, with the last error in its history.
+The first answer drops those earlier failures; after that, no answer counts as down.
 
 A compact chip on each card shows the last probe state and 24-hour uptime; pressing it opens the card's history: a
 state pill, 24-hour and 7-day uptime, and 24 hourly bars (oldest hour to the current one; mixed means some probes in
