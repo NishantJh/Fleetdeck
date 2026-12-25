@@ -449,7 +449,7 @@ pulls the image named in the Compose file and recreates only the `fleetdeck` ser
 - Without a Compose stack or a target, the button is hidden; update from a terminal:
   `docker compose pull && docker compose up -d`.
 
-The image tag decides what "update" means: `:1` follows 1.x, `:1.2` patch releases, and `:1.2.3` is fixed. The normal
+The image tag decides what "update" means: `:2` follows 2.x, `:1.2` patch releases, and `:1.2.3` is fixed. The normal
 container check still shows whether a newer image exists; this button is the only one that recreates the dashboard.
 
 ### Booting stopped Proxmox guests
@@ -618,8 +618,9 @@ A restart alone does not reload either file.
 
 ### Settings in docker-compose.yml
 
-**Version (`image:`).** `ghcr.io/nishantjh/fleetdeck:1` takes every 1.x release when you pull. `:1.2` takes only
-patch fixes, and `:1.2.3` stays on exactly that release. `:latest` follows every change to `main`, released or not.
+**Version (`image:`).** `ghcr.io/nishantjh/fleetdeck:2` takes every 2.x release when you pull. `:1.2` takes only
+patch fixes, and `:1.2.3` stays on exactly that release. `:latest` is the newest release, and `:edge`
+follows every change to `main`, released or not.
 To update: `docker compose pull && docker compose up -d`.
 
 **Port (`FLEETDECK_PORT`).** The port on the host, 8080 by default. The compose file already maps it:

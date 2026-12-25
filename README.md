@@ -58,7 +58,7 @@ or in a `.env` file next to it. A `.env` value only reaches the container once t
 (details in the [guide](docs/DETAILED-README.md#settings)).
 
 * **`FLEETDECK_PORT`**: the host port, 8080 by default. If 8080 is taken, put `FLEETDECK_PORT=8081` in `.env`.
-* **Image tag**: `image: ghcr.io/nishantjh/fleetdeck:1` takes every 1.x update. Use `:1.2.3` to pin one release.
+* **Image tag**: `image: ghcr.io/nishantjh/fleetdeck:2` takes every 2.x update. Use `:1.2.3` to pin one release.
 * **`PUID` / `PGID`**: the user the app runs as, if the data folder has the wrong owner. Example: `PUID: "1000"`.
 * **`FLEETDECK_BACKUP_FOLDER`**: where "Back up" saves archives, with that folder mounted into the container.
 * **`TLS_CERT` / `TLS_KEY`**: serve HTTPS directly, using certificate files in `/data`.

@@ -26,7 +26,7 @@ jobs:
       packages: write
     steps:
       # Every build gets its own sha-<commit> tag, so those pile up and nothing is ever untagged.
-      # Keep the newest 10 sha- tags and delete the rest (latest and v* release tags never match
+      # Keep the newest 10 sha- tags and delete the rest (latest, edge and v* release tags never match
       # sha-*). Then delete untagged versions no tagged image uses. A multi-arch image is a tagged
       # index plus untagged amd64/arm64 manifests; the action keeps those while the index exists,
       # so remaining tags still pull, and validate: true checks that after the run.
@@ -35,7 +35,7 @@ jobs:
           package: ${{ matrix.package }}
           delete-tags: sha-*
           keep-n-tagged: 10
-          exclude-tags: latest
+          exclude-tags: latest,edge
           keep-n-untagged: 3
           validate: true
           # Dry run until the repository variable GHCR_CLEANUP_LIVE is 'true': run it manually first,
