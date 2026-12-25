@@ -405,15 +405,9 @@ async def test_incus_restricted_certificate_lists_per_project():
     assert names == {"incus01", "default-ct", "lab/lab-ct"}
 
 
-async def test_unknown_ssh_host_key_is_shown_on_the_dashboard(monkeypatch):
+async def test_unknown_ssh_host_key_is_shown_on_the_dashboard():
     from fleetdeck.config import HostConfig
-    from fleetdeck.providers import ssh_hosts
     from fleetdeck.providers.ssh_hosts import SSHHostsProvider
-
-    async def answers(host):
-        return False
-
-    monkeypatch.setattr(ssh_hosts, "_offline", answers)
 
     cfg = ProxmoxConfig(
         name="lab", api_url="https://pve:8006", token_id="t", token_secret="x", ssh=SSHConfig(host="10.0.0.1")
