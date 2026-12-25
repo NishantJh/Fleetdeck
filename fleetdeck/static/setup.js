@@ -27,13 +27,8 @@ $("#admin-test-notify").onclick = window.FleetdeckTools.testNotification;
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json" };
   if (token) headers["X-Setup-Token"] = token;
-  const r = await fetch(path, { ...opts, headers });
+  const r = await window.FleetdeckUI.check(await fetch(path, { ...opts, headers }));
   const text = await r.text();
-  if (!r.ok) {
-    let msg = text;
-    try { msg = JSON.parse(text).detail ?? text; } catch {}
-    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
-  }
   return text ? JSON.parse(text) : null;
 }
 
@@ -53,22 +48,7 @@ function save(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
 }
 
-async function copy(text, button) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // Plain-HTTP pages have no clipboard API; fall back to selecting the text.
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    document.body.append(ta);
-    ta.select();
-    document.execCommand("copy");
-    ta.remove();
-  }
-  const was = button.textContent;
-  button.textContent = "Copied";
-  setTimeout(() => (button.textContent = was), 1500);
-}
+const { copy, confirm: uiConfirm } = window.FleetdeckUI;
 
 // Returns an error message for a bad address, or "" when it looks fine (or is still empty).
 function addressError(v) {
@@ -130,7 +110,7 @@ function addCard(m = { kind: "host", name: "", address: "", port: 22 }, saved = 
     for (const f of card.querySelectorAll("select, input")) f.disabled = true;
     $(".b-connect", card).textContent = "Reconnect";
     const running = state.running.includes(m.name);
-    setStatus(card, running ? "connected" : "connected, not applied yet", running ? "ok" : "warn");
+    setStatus(card, running ? "Connected" : "Connected, not applied yet", running ? "ok" : "warn");
   }
   const hint = () => {
     const host = $(".f-kind", card).value === "host";
@@ -209,19 +189,19 @@ async function showScript(card) {
 
 async function connect(card, trustFingerprint = null) {
   const m = machineOf(card);
-  if (!m.address || !m.name) return setStatus(card, "fill in a name and an address", "bad");
+  if (!m.address || !m.name) return setStatus(card, "Fill in a name and an address", "bad");
   if (!checkCard(card)) return;
   const log = $(".connect-log", card);
   log.hidden = false;
   log.textContent = `Connecting to ${m.address}:${m.port} ...`;
   $(".key-changed", card).hidden = true;
-  setStatus(card, "connecting", "muted");
+  setStatus(card, "Connecting…", "muted");
   for (const b of card.querySelectorAll("button")) b.disabled = true;
   try {
     const r = await api("/api/setup/connect", { method: "POST", body: JSON.stringify({ ...m, trust_fingerprint: trustFingerprint }) });
     log.textContent = r.log.join("\n");
     if (r.ok) {
-      setStatus(card, "connected, not applied yet", "warn");
+      setStatus(card, "Connected, not applied yet", "warn");
       if (!card.dataset.saved) {
         card.dataset.saved = m.name;
         for (const f of card.querySelectorAll("select, input")) f.disabled = true;
@@ -232,14 +212,14 @@ async function connect(card, trustFingerprint = null) {
       showApply(true);
     } else {
       const ask = r.needs_confirm || r.host_key_changed;
-      setStatus(card, r.needs_confirm ? "confirm the host key" : "not connected", r.needs_confirm ? "warn" : "bad");
+      setStatus(card, r.needs_confirm ? "Confirm the host key" : "Not connected", r.needs_confirm ? "warn" : "bad");
       card.dataset.fingerprint = r.fingerprint || "";
       $(".b-trust", card).textContent = r.host_key_changed ? "Trust the new host key" : "It matches, connect";
       $(".key-changed", card).hidden = !ask;
     }
   } catch (e) {
     log.textContent = e.message;
-    setStatus(card, "not connected", "bad");
+    setStatus(card, "Not connected", "bad");
   } finally {
     for (const b of card.querySelectorAll("button")) b.disabled = false;
   }
@@ -248,7 +228,13 @@ async function connect(card, trustFingerprint = null) {
 async function remove(card) {
   const name = card.dataset.saved;
   if (name) {
-    if (!confirm(`Remove ${name} from the dashboard? Nothing is changed on the machine itself; you'll get a script that undoes the setup there.`)) return;
+    const ok = await uiConfirm({
+      title: `Remove ${name} from the dashboard?`,
+      text: "Nothing is changed on the machine itself; you'll get a script that undoes the setup there.",
+      ok: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     let undo;
     try {
       const path = `/api/setup/machines/${encodeURIComponent(name)}`;
@@ -265,7 +251,7 @@ async function remove(card) {
     $(".hint", card).hidden = true;
     $(".tunnel-steps", card).hidden = true;
     $(".connect-log", card).hidden = true;
-    setStatus(card, "removed", "muted");
+    setStatus(card, "Removed", "muted");
     $(".script", card).hidden = false;
     setScript(card, `Removed from the dashboard. To undo the setup on ${name} (its homelab user, sudo rule, API token or trust, tunnel), run this there:`, undo);
     $(".removed", card).hidden = false;
@@ -376,21 +362,32 @@ $("#allow-from").addEventListener("input", (e) => {
 
 $("#apply-btn").onclick = async (e) => {
   const btn = e.currentTarget; // null once the handler awaits
+  if (settingsPage && !(await dropUnsaved("Restarting reloads this page."))) return;
   btn.disabled = true;
   try {
     await api("/api/setup/apply", { method: "POST" });
-    notice("Restarting with the new machines ...", "info");
+    leaving = true;
+    notice("Restarting with the saved changes…", "info");
     await waitAndGo(async () => !(await api("/api/setup")).restart_pending, "/");
   } catch (err) {
+    leaving = false;
     notice(err.message);
     btn.disabled = false;
   }
 };
 
+// The whole file, edited next to the forms that each save a part of it. The revision stops either side from
+// silently undoing the other.
+const configForm = $("#advanced");
+let configRevision = "";
+let leaving = false;
+
 async function loadConfiguration() {
   try {
     const r = await api("/api/setup/config");
     $("#config-text").value = r.yaml;
+    configRevision = r.revision;
+    setConfigDirty(false);
     $("#config-text").readOnly = !r.writable;
     $("#config-save").disabled = !r.writable;
     configLoaded = true;
@@ -399,27 +396,109 @@ async function loadConfiguration() {
   }
 }
 
+function setConfigDirty(dirty) {
+  configForm.toggleAttribute("data-dirty", dirty);
+  $("#config-reset").hidden = !dirty;
+  document.dispatchEvent(new Event("fleetdeck:dirty"));
+}
+
+function configStatus(text, kind = "muted") {
+  $("#config-status").textContent = text;
+  $("#config-status").className = `save-status ${kind}`;
+}
+
+$("#config-text").oninput = () => { setConfigDirty(true); configStatus("Unsaved changes"); };
+$("#config-reset").onclick = async () => {
+  await loadConfiguration();
+  configStatus("Showing the saved configuration.");
+};
+
+// Unsaved edits outside the given form. True when there are none, or the person agrees to lose them.
+async function dropUnsaved(why) {
+  const forms = window.FleetdeckSettings.dirtyForms();
+  if (!forms.length) return true;
+  return uiConfirm({
+    title: "Discard unsaved changes?",
+    text: `${why} These still have changes that are not saved:`,
+    items: forms.map((form) => form.querySelector("h2, summary strong")?.textContent),
+    ok: "Discard changes",
+    cancel: "Keep editing",
+    danger: true,
+  });
+}
+
+window.FleetdeckSettings.onSaved = (r) => {
+  if (r.restart_needed?.length) showApply(true);
+  // Someone typing in the editor keeps their text; its older revision makes the server refuse to overwrite this save.
+  if (configForm.hasAttribute("data-dirty")) configStatus("Another section was saved. Discard these edits to load the newest version.", "warn");
+  else loadConfiguration();
+};
+
 $("#config-save").onclick = async () => {
-  const status = $("#config-status");
-  status.textContent = "Saving ...";
-  status.className = "muted";
+  if (!(await dropUnsaved("Saving the whole file reloads the sections above."))) return;
+  const button = $("#config-save");
+  button.disabled = true;
+  configStatus("Saving…");
   try {
-    await api("/api/setup/config", { method: "PUT", body: JSON.stringify({ yaml: $("#config-text").value }) });
-    status.textContent = "Saved.";
-    status.className = "ok";
+    const r = await api("/api/setup/config", { method: "PUT", body: JSON.stringify({ yaml: $("#config-text").value, revision: configRevision }) });
+    window.FleetdeckSettings.revision(r.revision);
+    await loadConfiguration();
+    configStatus("Saved. Restart to use it.", "ok");
     showApply(true);
-    await render();
+    mountSettings(true);
   } catch (err) {
-    status.textContent = err.message;
-    status.className = "bad";
+    configStatus(err.message, "bad");
+  } finally {
+    button.disabled = false;
   }
 };
+
+window.addEventListener("beforeunload", (e) => {
+  if (!leaving && settingsPage && (configForm.hasAttribute("data-dirty") || window.FleetdeckSettings.dirtyForms().length)) e.preventDefault();
+});
+document.addEventListener("fleetdeck:dirty", () => {
+  for (const link of document.querySelectorAll("#settings-nav a")) {
+    const section = $(link.hash);
+    const dirty = section.matches("[data-dirty]") || !!section.querySelector("[data-dirty]");
+    link.classList.toggle("is-dirty", dirty);
+    link.title = dirty ? "Has unsaved changes" : "";
+  }
+});
+
+// Fills the sections of the Settings page; again = after the whole file changed.
+async function mountSettings(again = false) {
+  const forms = window.FleetdeckSettings;
+  const mounts = {
+    secrets: (box) => forms.mountSecrets(box, api),
+    services: (box) => forms.mountServices(box, api),
+    machines: (box) => forms.mountMachines(box, api),
+    notify: (box) => forms.mountNotify(box, api),
+  };
+  for (const name of ["schedule", "security", "updates"]) mounts[name] = (box) => forms.mountSection(box, api, name);
+  for (const name of ["console", "network"]) mounts[name] = (box) => forms.mountGuarded(box, api, name);
+  $("#settings-nav").hidden = false;
+  await Promise.all(Object.entries(mounts).map(async ([name, mount]) => {
+    const box = $(`#settings-${name}`);
+    if (box.childElementCount && !again) return;
+    try {
+      if (name !== "secrets") {
+        box.hidden = false;
+        if (!again) box.textContent = "Loading…";
+      }
+      await mount(box);
+    } catch (e) {
+      box.replaceChildren(Object.assign(document.createElement("p"), { className: "bad", textContent: `Could not load this section: ${e.message}` }),
+        Object.assign(document.createElement("button"), { type: "button", textContent: "Try again", onclick: () => { box.replaceChildren(); mountSettings(); } }));
+    }
+  }));
+}
 
 async function render() {
   state = await api("/api/setup");
   $("#to-dashboard").hidden = state.first_run;
   $("#setup-navigation").hidden = state.first_run;
   $("#page-heading").hidden = state.first_run;
+  document.body.classList.toggle("is-settings", settingsPage && !state.first_run);
   $("#page-title").textContent = settingsPage ? "Settings" : "Machines";
   $("#page-description").textContent = settingsPage ? "Configure checks, notifications and dashboard behavior." : "Add and connect the sources Fleetdeck checks.";
   document.title = state.first_run ? "Fleetdeck setup" : `Fleetdeck ${settingsPage ? "settings" : "machines"}`;
@@ -445,23 +524,9 @@ async function render() {
   }
   if (settingsPage) {
     if (!state.first_run && state.writable) {
-      $("#settings-services").hidden = false;
-      window.FleetdeckSettings.mountSecrets($("#settings-secrets"), api).catch((e) => notice(e.message));
-      for (const name of ["schedule", "security", "updates"]) {
-        const box = $(`#settings-${name}`);
-        box.hidden = false;
-        if (!box.childElementCount) window.FleetdeckSettings.mountSection(box, api, name).catch((e) => notice(e.message));
-      }
-      for (const name of ["console", "network"]) {
-        const box = $(`#settings-${name}`);
-        box.hidden = false;
-        if (!box.childElementCount) window.FleetdeckSettings.mountGuarded(box, api, name).catch((e) => notice(e.message));
-      }
-      $("#settings-machines").hidden = false;
-      if (!$("#settings-machines").childElementCount) window.FleetdeckSettings.mountMachines($("#settings-machines"), api).catch((e) => notice(e.message));
-      $("#settings-notify").hidden = false;
-      if (!$("#settings-notify").childElementCount) window.FleetdeckSettings.mountNotify($("#settings-notify"), api).catch((e) => notice(e.message));
-      if (!$("#settings-services").childElementCount) window.FleetdeckSettings.mountServices($("#settings-services"), api).catch((e) => notice(e.message));
+      const filled = mountSettings();
+      // The sections load after the page, so a link such as /settings#services is followed once they are there.
+      if (!configLoaded && location.hash.length > 1) filled.then(() => document.getElementById(location.hash.slice(1))?.scrollIntoView());
     }
     if (!state.first_run && !configLoaded) await loadConfiguration();
     return;

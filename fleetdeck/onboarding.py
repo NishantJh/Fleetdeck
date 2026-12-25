@@ -55,7 +55,7 @@ PVE_PRIVS = (
     " VM.PowerMgmt"
 )
 INCUS_PORT = 8443
-HEADER = "# Written by Homelab Manager's setup page (/setup), where it can also be edited.\n"
+HEADER = "# Written by Fleetdeck's setup page (/setup), where it can also be edited.\n"
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 _HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")

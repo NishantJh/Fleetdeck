@@ -49,6 +49,8 @@ class ConnectRequest(ob.Machine):
 
 class ConfigText(BaseModel):
     yaml: str = Field(max_length=1_000_000)
+    # The revision the editor loaded. Without it the save is not checked against other changes.
+    revision: str | None = None
 
 
 # Scripts a machine can fetch once it's told the link: id -> (script, expiry). Kept per process, so
@@ -69,6 +71,10 @@ def _offer_download(source: str) -> dict:
     text = ob.download(source)
     _downloads[key] = (text, now + DOWNLOAD_TTL)
     return {"path": f"/install/{key}", "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def _revision(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _error(e: Exception) -> HTTPException:
@@ -136,7 +142,7 @@ def add_setup_routes(
     def changed() -> None:
         state["changed"] = True
 
-    add_settings_routes(app, cfg, paths, lock, editable, first_run)
+    add_settings_routes(app, cfg, paths, lock, editable, first_run, changed)
 
     @app.get("/install/{key}")
     async def install_script(key: str):
@@ -398,7 +404,7 @@ def add_setup_routes(
         if first_run:
             raise HTTPException(409, "create the admin login first")
         text = paths.config.read_text() if paths.config.exists() else ""
-        return {"yaml": text, "writable": paths.writable()}
+        return {"yaml": text, "writable": paths.writable(), "revision": _revision(text)}
 
     @app.put("/api/setup/config")
     async def put_config(req: ConfigText):
@@ -406,12 +412,18 @@ def add_setup_routes(
             raise HTTPException(409, "create the admin login first")
         editable()
         async with lock:
+            current = paths.config.read_text() if paths.config.exists() else ""
+            if req.revision is not None and req.revision != _revision(current):
+                raise HTTPException(
+                    409, "The configuration was changed somewhere else. Load the newest version before saving."
+                )
             try:
                 await asyncio.to_thread(ob.write_text, paths, req.yaml)
             except (ValueError, ValidationError) as e:
                 raise _error(e) from None
+            revision = _revision(paths.config.read_text())
         changed()
-        return {"saved": True}
+        return {"saved": True, "revision": revision}
 
     @app.post("/api/setup/apply")
     async def apply():

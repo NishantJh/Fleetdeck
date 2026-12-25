@@ -662,7 +662,7 @@ def create_app(
         if not await asyncio.to_thread(password_ok, cfg.auth, req.password):
             throttle.failed(ip)  # not the password: CodeQL flags hashing it, and the audit row counts each try
             _audit(store, {"kind": "update-command-failed", "user": user, "ip": ip, "target": req.target_id})
-            raise HTTPException(403, "wrong password")
+            raise HTTPException(403, "Wrong password.")
         throttle.succeeded(ip)
         await inventory.refresh()
         if req.target_id not in inventory.targets:
@@ -775,9 +775,9 @@ def create_app(
     async def add_service_link(req: StaticServiceLink):
         """Add a link card by hand (a router, a NAS page). Only stored here; nothing contacts the address."""
         if safe_url(req.url) is None:
-            raise HTTPException(400, "that is not a usable http(s) address")
+            raise HTTPException(400, "That is not a usable http(s) address.")
         if len(added) >= 200:
-            raise HTTPException(400, "too many added links")
+            raise HTTPException(400, "There are too many added links; remove one first.")
         link_id = secrets.token_hex(6)
         link = req.model_copy(update={"url": safe_url(req.url), "name": req.name.strip()})
         added[link_id] = link
@@ -839,7 +839,7 @@ def create_app(
         if url:
             clean = safe_url(url)
             if clean is None:
-                raise HTTPException(400, "that is not a usable http(s) address")
+                raise HTTPException(400, "That is not a usable http(s) address.")
             url = clean
         jobs.set_service_url(sid, url)
         return services_view()
@@ -909,7 +909,7 @@ def create_app(
     @app.post("/api/notify/test")
     async def notify_test():
         if not notifier.targets:
-            raise HTTPException(400, "no notify targets configured")
+            raise HTTPException(400, "No notification targets are set up. Add one in Settings, Notifications.")
         errors = await notifier.send("Fleetdeck test", "Notifications from your homelab dashboard work.")
         return {"sent": len(cfg.notify) - len(errors), "errors": errors}
 

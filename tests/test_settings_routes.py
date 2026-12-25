@@ -230,6 +230,8 @@ def test_updates_save_and_restart_note(app_client):
     cur = c.get("/api/settings/updates").json()
     r = c.put("/api/settings/updates", json={**cur, "max_parallel": 6})
     assert r.json()["restart_needed"] == ["Parallel jobs"]
+    # The Settings page offers Apply for it.
+    assert c.get("/api/setup").json()["restart_pending"] is True
     assert c.put("/api/settings/updates", json={**cur, "snapshot_keep": 0}).status_code == 422
 
 

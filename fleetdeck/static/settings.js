@@ -14,7 +14,59 @@ window.FleetdeckSettings = (() => {
   };
   const field = (label, input, help) =>
     h("label", { class: "dlg-field" }, label, input, help ? h("span", { class: "muted small" }, help) : null);
-  const check = (label, input) => h("label", { class: "check-row" }, input, h("span", {}, label));
+  const check = (label, input, help) => h("label", { class: "check-row" }, input,
+    h("span", {}, label, help ? h("span", { class: "muted small check-help" }, help) : null));
+
+  // Each form (a section, or one machine's card) carries data-dirty while it holds edits that are not saved.
+  const markDirty = (form, dirty = true) => {
+    form.toggleAttribute("data-dirty", dirty);
+    const status = form.querySelector(":scope .save-status");
+    if (dirty && status && !status.dataset.busy) { status.textContent = "Unsaved changes"; status.className = "save-status muted"; }
+    document.dispatchEvent(new Event("fleetdeck:dirty"));
+  };
+  const formOf = (el) => el.closest("[data-settings-form]");
+  for (const type of ["input", "change"]) {
+    document.addEventListener(type, (event) => {
+      // Typing the password that confirms a save is not an edit by itself.
+      const form = event.target.matches?.('[autocomplete="current-password"]') ? null : formOf(event.target);
+      if (form) markDirty(form);
+    });
+  }
+
+  // The page can react to a save: refresh the configuration editor and offer Apply when a restart is needed.
+  let onSaved = () => {};
+  const saved = (r) => { savedRevision(r.revision); onSaved(r); };
+  const savedText = (r, live = "Saved. Applies now.") => r.restart_needed?.length
+    ? `Saved. Restart to use the new settings: ${r.restart_needed.join(", ")}.` : live;
+
+  // The Save button of a form with its result next to it. save() returns after the form shows the saved values.
+  function saveRow(label, writable, save, note = "") {
+    const status = h("span", { class: note ? "save-status ok" : "save-status muted", role: "status" }, note);
+    const button = h("button", { class: "primary", type: "button", disabled: !writable, title: writable ? null : "config.yaml is read-only here" }, label);
+    const say = (text, kind = "muted") => { status.textContent = text; status.className = `save-status ${kind}`; };
+    const run = async (...args) => {
+      const form = formOf(button);
+      const invalid = [...form.querySelectorAll("input, select, textarea")].find((el) => !el.checkValidity());
+      if (invalid) {
+        say("Not saved: check the marked field.", "bad");
+        invalid.reportValidity();
+        return;
+      }
+      button.disabled = true;
+      status.dataset.busy = "1";
+      say("Saving…");
+      try {
+        await save(say, ...args);
+      } catch (e) {
+        say(e.message, "bad");
+      } finally {
+        delete status.dataset.busy;
+        button.disabled = !writable;
+      }
+    };
+    button.onclick = () => run();
+    return { row: h("div", { class: "row save-row" }, button, status), run, say };
+  }
 
   const blank = () => ({
     name: "", previous_name: null, type: "ssh", address: "", ssh_host: "", ssh_port: 22, ssh_user: "root",
@@ -36,7 +88,8 @@ window.FleetdeckSettings = (() => {
     const trust = h("div", { class: "row", hidden: true });
     const inputs = {};
     const text = (key, label, opts = {}) => {
-      const input = h("input", { type: opts.type || "text", value: opts.secret ? "" : (state[key] ?? ""), autocomplete: "off", spellcheck: "false",
+      const input = h("input", { type: opts.number ? "number" : opts.type || "text", value: opts.secret ? "" : (state[key] ?? ""), autocomplete: "off", spellcheck: "false",
+        required: opts.required, min: opts.min, max: opts.max,
         placeholder: opts.secret && state[opts.flag] ? "configured, leave blank to keep" : (opts.placeholder || "") });
       input.oninput = () => { state[key] = opts.number ? (input.value ? Number(input.value) : null) : input.value; };
       if (opts.secret) { state[key] = ""; }
@@ -49,25 +102,25 @@ window.FleetdeckSettings = (() => {
     type.onchange = () => { state.type = type.value; draw(); };
     const draw = () => {
       fields.replaceChildren(
-        text("name", "Name", { placeholder: "NAS" }),
+        text("name", "Name", { placeholder: "NAS", required: true }),
         field("Connection", type),
         ...(state.type === "ssh" ? [
-          text("ssh_host", "Address", { placeholder: "192.168.1.30", help: "The dashboard's SSH key must be allowed to log in there (public key on the Machines page), or use a password below." }),
-          text("ssh_port", "SSH port", { number: true }),
+          text("ssh_host", "Address", { placeholder: "192.168.1.30", required: true, help: "The dashboard's SSH key must be allowed to log in there (public key on the Machines page), or use a password below." }),
+          text("ssh_port", "SSH port", { number: true, required: true, min: 1, max: 65535 }),
           text("ssh_user", "User", { help: "Needs permission to run docker." }),
           check("Use sudo", Object.assign(h("input", { type: "checkbox" }), { checked: state.sudo, onchange: (e) => { state.sudo = e.target.checked; } })),
           text("password", "Password (optional)", { type: "password", secret: true, flag: "password_set" }),
         ] : [
-          text("url", "API address", { placeholder: "https://nas.lan:9443", help: "Portainer, or a Docker socket proxy." }),
+          text("url", "API address", { placeholder: "https://nas.lan:9443", required: true, help: "Portainer, or a Docker socket proxy." }),
           text("token", "API token", { type: "password", secret: true, flag: "token_set", help: "Stored encrypted. Changing the address needs the token again." }),
-          text("portainer_endpoint", "Portainer environment ID (Portainer only)", { number: true }),
+          text("portainer_endpoint", "Portainer environment ID (Portainer only)", { number: true, min: 1 }),
           check("Verify the TLS certificate", Object.assign(h("input", { type: "checkbox" }), { checked: state.verify_ssl, onchange: (e) => { state.verify_ssl = e.target.checked; } })),
         ]),
         text("address", "Address for links (optional)", { help: "What your browser uses to reach it. Defaults to the address above." }),
       );
     };
     const test = async (fingerprint) => {
-      status.textContent = "Testing ...";
+      status.textContent = "Testing…";
       trust.hidden = true;
       try {
         const r = await api("/api/settings/services/test", { method: "POST", body: JSON.stringify({ source: state, trust_fingerprint: fingerprint || null }) });
@@ -76,7 +129,7 @@ window.FleetdeckSettings = (() => {
           trust.replaceChildren(h("button", { onclick: () => test(r.fingerprint) }, r.host_key_changed ? "The key changed: trust the new key and test" : "Trust this key and test"));
           trust.hidden = false;
         } else {
-          status.textContent = r.ok ? `Works: ${r.containers} containers found.` : `Failed: ${r.error}`;
+          status.textContent = r.ok ? `Works: ${r.containers} container${r.containers === 1 ? "" : "s"} found.` : `Failed: ${r.error}`;
         }
       } catch (e) { status.textContent = `Failed: ${e.message}`; }
     };
@@ -92,8 +145,6 @@ window.FleetdeckSettings = (() => {
     const data = await api("/api/settings/services");
     seedRevision(data.revision);
     const sourcesBox = h("div", { class: "source-list" });
-    const status = h("span", { class: "muted", "aria-live": "polite" });
-    status.textContent = note || "";
     const enabled = h("input", { type: "checkbox" });
     const stopped = h("input", { type: "checkbox" });
     enabled.checked = data.enabled;
@@ -109,14 +160,14 @@ window.FleetdeckSettings = (() => {
       if (seconds % 60 === 0) return `${seconds / 60}m`;
       return `${seconds}s`;
     };
-    const availInterval = h("input", { type: "text", value: duration(avail.interval), placeholder: "5m", autocomplete: "off", spellcheck: "false" });
-    const availTimeout = h("input", { type: "number", value: avail.timeout, min: 1, max: 30, step: "any" });
-    const availKeep = h("input", { type: "number", value: avail.keep_days, min: 7, max: 365, step: 1 });
+    const availInterval = h("input", { type: "text", value: duration(avail.interval), placeholder: "5m", required: true, autocomplete: "off", spellcheck: "false" });
+    const availTimeout = h("input", { type: "number", value: avail.timeout, min: 1, max: 30, step: "any", required: true });
+    const availKeep = h("input", { type: "number", value: avail.keep_days, min: 7, max: 365, step: 1, required: true });
     const addresses = h("textarea", { rows: 3, spellcheck: "false", placeholder: "machine name = address your browser uses" });
     addresses.value = Object.entries(data.addresses).map(([k, v]) => `${k} = ${v}`).join("\n");
     const cards = [];
     const add = (src, focus = true) => {
-      const card = sourceCard(src, api, (c) => { cards.splice(cards.indexOf(c), 1); c.remove(); });
+      const card = sourceCard(src, api, (c) => { cards.splice(cards.indexOf(c), 1); c.remove(); markDirty(root); });
       cards.push(card);
       sourcesBox.append(card);
       if (focus) {
@@ -127,27 +178,24 @@ window.FleetdeckSettings = (() => {
       return card;
     };
     data.sources.forEach((source) => add(source, false));
-    const save = h("button", { class: "primary", type: "button", disabled: !data.writable }, "Save services");
-    save.onclick = async () => {
-      status.textContent = "Saving ...";
+    const { row } = saveRow("Save services", data.writable, async () => {
       const map = {};
       for (const line of addresses.value.split("\n")) {
         const i = line.indexOf("=");
         if (i > 0) map[line.slice(0, i).trim()] = line.slice(i + 1).trim();
       }
-      try {
-        const r = await api("/api/settings/services", { method: "PUT", body: JSON.stringify({
+      const r = await api("/api/settings/services", { method: "PUT", body: JSON.stringify({
           revision: useRevision(data.revision), enabled: enabled.checked, show_stopped: stopped.checked, icons: icons.checked,
           availability: {
             enabled: availEnabled.checked, interval: availInterval.value.trim(),
             timeout: Number(availTimeout.value), keep_days: Number(availKeep.value),
           },
           addresses: map, sources: cards.map((c) => c.value()) }) });
-        savedRevision(r.revision);
-        root.replaceChildren();
-        await mountServices(root, api, "Saved. Applies now.");
-      } catch (e) { status.textContent = e.message; }
-    };
+      saved(r);
+      await mountServices(root, api, "Saved. Applies now.");
+    }, note);
+    root.setAttribute("data-settings-form", "");
+    markDirty(root, false);
     root.replaceChildren(
       h("h2", { id: "services" }, "Services"),
       h("p", { class: "muted" }, "The Services tab lists containers and links. Add a NAS or other Docker host here to list its containers only. It is never updated, checked or backed up from here."),
@@ -163,9 +211,9 @@ window.FleetdeckSettings = (() => {
         field("Keep history for (days)", availKeep, "7 to 365. The last 7 days are shown.")),
       h("h3", {}, "Other machines (services only)"),
       sourcesBox,
-      h("div", { class: "row" }, h("button", { type: "button", onclick: () => add(blank()) }, "Add a machine")),
+      h("div", { class: "row" }, h("button", { type: "button", onclick: () => { add(blank()); markDirty(root); } }, "Add a machine")),
       field("Link addresses", addresses, "One per line: machine name = the address your browser uses for its port links."),
-      h("div", { class: "row" }, save, status),
+      row,
     );
   }
 
@@ -178,16 +226,17 @@ window.FleetdeckSettings = (() => {
     status.textContent = note || "";
     const button = h("button", { type: "button", class: "primary", disabled: !r.available || !r.writable }, "Move to encrypted store");
     button.onclick = async () => {
-      status.textContent = "Moving ...";
+      status.textContent = "Moving…";
+      button.disabled = true;
       try {
         const m = await api("/api/settings/secrets/migrate", { method: "POST", body: "{}" });
-        savedRevision(m.revision);
-        await mountSecrets(root, api, `Moved ${m.moved.length} secret(s) into the encrypted store in state.db. config.yaml now holds references only.`);
-      } catch (e) { status.textContent = e.message; }
+        saved(m);
+        await mountSecrets(root, api, `Moved ${m.moved.length} secret${m.moved.length === 1 ? "" : "s"} into the encrypted store in state.db. config.yaml now holds references only.`);
+      } catch (e) { status.textContent = e.message; button.disabled = false; }
     };
     root.replaceChildren(
       h("h2", {}, r.plaintext.length ? "Secrets in plain text" : "Encrypted secrets"),
-      ...(r.plaintext.length ? [h("p", { class: "muted" }, `${r.plaintext.length} secret(s) are stored as plain text in config.yaml: ${r.plaintext.join(", ")}. Moving them encrypts them in the state database and leaves a reference in config.yaml. Checked first: the dashboard must read back exactly the same values, or nothing changes.`)] : []),
+      ...(r.plaintext.length ? [h("p", { class: "muted" }, `${r.plaintext.length} ${r.plaintext.length === 1 ? "secret is" : "secrets are"} stored as plain text in config.yaml: ${r.plaintext.join(", ")}. Moving encrypts what is listed in the state database and leaves references in config.yaml. Checked first: the dashboard must read back exactly the same values, or nothing changes.`)] : []),
       ...(r.available ? [] : [h("p", { class: "muted" }, "Needs FLEETDECK_STATE (the image sets it).")]),
       ...(r.writable ? [] : [h("p", { class: "muted" }, "config.yaml is read-only here, so secrets cannot be moved.")]),
       h("div", { class: "row" }, ...(r.plaintext.length ? [button] : []), status),
@@ -227,7 +276,7 @@ window.FleetdeckSettings = (() => {
     },
   };
 
-  async function mountSection(root, api, name) {
+  async function mountSection(root, api, name, note = "") {
     const sec = SECTIONS[name];
     const data = await api(`/api/settings/${name}`);
     seedRevision(data.revision);
@@ -238,32 +287,26 @@ window.FleetdeckSettings = (() => {
         const input = h("input", { type: "checkbox" });
         input.checked = !!data[f.key];
         input.onchange = () => { state[f.key] = input.checked; };
-        return h("div", {}, check(f.label, input), f.help ? h("span", { class: "muted small" }, f.help) : null);
+        return check(f.label, input, f.help);
       }
       let input;
       if (f.type === "select") {
         input = h("select", {}, f.options.map((o) => h("option", { value: o }, o)));
         input.value = data[f.key];
       } else {
-        input = h("input", { type: f.type === "number" ? "number" : "text", value: data[f.key] ?? "", min: f.min, max: f.max, placeholder: f.placeholder || "", autocomplete: "off", spellcheck: "false" });
+        input = h("input", { type: f.type === "number" ? "number" : "text", value: data[f.key] ?? "", min: f.min, max: f.max, required: f.type === "number", placeholder: f.placeholder || "", autocomplete: "off", spellcheck: "false" });
       }
       input.oninput = input.onchange = () => { state[f.key] = f.type === "number" ? Number(input.value) : input.value; };
       return field(f.label, input, f.help);
     });
-    const status = h("span", { class: "muted", "aria-live": "polite" });
-    const save = h("button", { class: "primary", type: "button", disabled: !data.writable }, `Save ${sec.title.toLowerCase()}`);
-    save.onclick = async () => {
-      status.textContent = "Saving ...";
-      try {
-        const r = await api(`/api/settings/${name}`, { method: "PUT", body: JSON.stringify({ revision: useRevision(data.revision), ...state }) });
-        savedRevision(r.revision);
-        status.textContent = r.restart_needed.length ? `Saved. ${r.restart_needed.join(", ")} apply after a restart.` : "Saved. Applies now.";
-        const note = status.textContent;
-        await mountSection(root, api, name);
-        root.querySelector("[aria-live]").textContent = note;
-      } catch (e) { status.textContent = e.message; }
-    };
-    root.replaceChildren(h("h2", {}, sec.title), h("p", { class: "muted" }, sec.intro), ...rows, h("div", { class: "row" }, save, status));
+    const { row } = saveRow(`Save ${sec.title.toLowerCase()}`, data.writable, async () => {
+      const r = await api(`/api/settings/${name}`, { method: "PUT", body: JSON.stringify({ revision: useRevision(data.revision), ...state }) });
+      saved(r);
+      await mountSection(root, api, name, savedText(r));
+    }, note);
+    root.setAttribute("data-settings-form", "");
+    markDirty(root, false);
+    root.replaceChildren(h("h2", {}, sec.title), h("p", { class: "muted" }, sec.intro), ...rows, row);
   }
 
   const NOTIFY_TYPES = {
@@ -302,7 +345,7 @@ window.FleetdeckSettings = (() => {
     };
     draw();
     const test = async () => {
-      status.textContent = "Sending a test message ...";
+      status.textContent = "Sending a test message…";
       try {
         const r = await api("/api/settings/notify/test", { method: "POST", body: JSON.stringify(state) });
         status.textContent = r.ok ? "Sent. Check your device." : `Failed: ${r.error}`;
@@ -319,31 +362,26 @@ window.FleetdeckSettings = (() => {
     const data = await api("/api/settings/notify");
     seedRevision(data.revision);
     const box = h("div", { class: "source-list" });
-    const status = h("span", { class: "muted", "aria-live": "polite" });
-    status.textContent = note || "";
     const cards = [];
     const add = (t, i) => {
-      const card = targetCard(t, i, api, (c) => { cards.splice(cards.indexOf(c), 1); c.remove(); });
+      const card = targetCard(t, i, api, (c) => { cards.splice(cards.indexOf(c), 1); c.remove(); markDirty(root); });
       cards.push(card);
       box.append(card);
     };
     data.targets.forEach((t, i) => add(t, i));
-    const save = h("button", { class: "primary", type: "button", disabled: !data.writable }, "Save notifications");
-    save.onclick = async () => {
-      status.textContent = "Saving ...";
-      try {
-        const r = await api("/api/settings/notify", { method: "PUT", body: JSON.stringify({ revision: useRevision(data.revision), targets: cards.map((c) => c.value()) }) });
-        savedRevision(r.revision);
-        root.replaceChildren();
-        await mountNotify(root, api, "Saved. Applies now.");
-      } catch (e) { status.textContent = e.message; }
-    };
+    const { row } = saveRow("Save notifications", data.writable, async () => {
+      const r = await api("/api/settings/notify", { method: "PUT", body: JSON.stringify({ revision: useRevision(data.revision), targets: cards.map((c) => c.value()) }) });
+      saved(r);
+      await mountNotify(root, api, "Saved. Applies now.");
+    }, note);
+    root.setAttribute("data-settings-form", "");
+    markDirty(root, false);
     root.replaceChildren(
       h("h2", {}, "Notifications"),
       h("p", { class: "muted" }, "Where to send a message when a check finds updates, a critical vulnerability appears, or a guarded command runs. Messages only go out when Schedule has a check interval."),
       box,
-      h("div", { class: "row" }, h("button", { type: "button", onclick: () => add({ type: "ntfy", name: "", url: "", url_set: false, token_set: false, chat_id: "" }, null) }, "Add a target")),
-      h("div", { class: "row" }, save, status),
+      h("div", { class: "row" }, h("button", { type: "button", onclick: () => { add({ type: "ntfy", name: "", url: "", url_set: false, token_set: false, chat_id: "" }, null); markDirty(root); box.lastElementChild.querySelector("select").focus(); } }, "Add a target")),
+      row,
     );
   }
 
@@ -388,7 +426,7 @@ window.FleetdeckSettings = (() => {
         const input = h("input", { type: "checkbox" });
         input.checked = !!val;
         input.onchange = () => { state[f.key] = input.checked; };
-        return h("div", {}, check(f.label, input), f.help ? h("span", { class: "muted small" }, f.help) : null);
+        return check(f.label, input, f.help);
       }
       let input;
       if (f.type === "list") {
@@ -396,34 +434,28 @@ window.FleetdeckSettings = (() => {
         input.value = (val || []).join("\n");
         input.oninput = () => { state[f.key] = input.value.split("\n"); };
       } else {
-        input = h("input", { type: f.type === "number" ? "number" : "text", value: val ?? "", min: f.min, max: f.max, placeholder: f.placeholder || (f.key === "known_hosts" ? data.default_known_hosts : ""), autocomplete: "off", spellcheck: "false" });
+        input = h("input", { type: f.type === "number" ? "number" : "text", value: val ?? "", min: f.min, max: f.max, required: f.type === "number", placeholder: f.placeholder || (f.key === "known_hosts" ? data.default_known_hosts : ""), autocomplete: "off", spellcheck: "false" });
         input.oninput = () => { state[f.key] = f.type === "number" ? Number(input.value) : input.value; };
       }
       return field(f.label, input, f.help);
     });
-    const password = h("input", { type: "password", autocomplete: "current-password" });
-    const status = h("span", { class: "muted", "aria-live": "polite" });
+    const password = h("input", { type: "password", autocomplete: "current-password", required: !!data.has_auth });
     const warnBox = h("div", { class: "warn-box", role: "alert", hidden: true });
-    const save = h("button", { class: "primary", type: "button", disabled: !data.writable }, `Save ${spec.title.toLowerCase()}`);
-    const send = async (confirm) => {
-      status.textContent = "Saving ...";
+    const { row, run } = saveRow(`Save ${spec.title.toLowerCase()}`, data.writable, async (say, confirm = false) => {
       warnBox.hidden = true;
-      try {
-        const r = await api(`/api/settings/${name}`, { method: "PUT", body: JSON.stringify({ revision: useRevision(data.revision), password: password.value, confirm, ...state }) });
-        if (!r.saved) {
-          warnBox.replaceChildren(h("strong", {}, "This could lock you out or weaken security:"), h("ul", {}, r.warnings.map((w) => h("li", {}, w))),
-            h("button", { type: "button", class: "danger", onclick: () => send(true) }, "Save anyway"));
-          warnBox.hidden = false;
-          status.textContent = "Not saved yet.";
-          return;
-        }
-        savedRevision(r.revision);
-        const msg = r.restart_needed.length ? `Saved. ${r.restart_needed.join(", ")} apply after a restart.` : "Saved.";
-        root.replaceChildren();
-        await mountGuarded(root, api, name, msg);
-      } catch (e) { status.textContent = e.message; }
-    };
-    save.onclick = () => send(false);
+      const r = await api(`/api/settings/${name}`, { method: "PUT", body: JSON.stringify({ revision: useRevision(data.revision), password: password.value, confirm, ...state }) });
+      if (!r.saved) {
+        warnBox.replaceChildren(h("strong", {}, "This could lock you out or weaken security:"), h("ul", {}, r.warnings.map((w) => h("li", {}, w))),
+            h("button", { type: "button", class: "danger", onclick: () => run(true) }, "Save anyway"));
+        warnBox.hidden = false;
+        say("Not saved yet.");
+        return;
+      }
+      saved(r);
+      await mountGuarded(root, api, name, savedText(r, "Saved."));
+    }, note);
+    root.setAttribute("data-settings-form", "");
+    markDirty(root, false);
     const banners = [];
     if (data.plain_http) {
       if (data.forwarded_proto === "https") {
@@ -441,18 +473,16 @@ window.FleetdeckSettings = (() => {
     if (data.restart_pending && (!Array.isArray(data.restart_pending) || data.restart_pending.length)) {
       banners.push(h("p", { class: "muted" }, `Saved changes wait for a restart${Array.isArray(data.restart_pending) ? `: ${data.restart_pending.join(", ")}` : ""}.`));
     }
-    status.textContent = note || "";
     root.replaceChildren(h("h2", {}, spec.title), h("p", { class: "muted" }, spec.intro), ...banners, ...rows,
-      field("Your password (asked again for this section)", password), warnBox, h("div", { class: "row" }, save, status));
+      field("Your password (asked again for this section)", password), warnBox, row);
   }
 
   // Per-machine options: one card per configured machine, saved one at a time. Tunnel keys are never shown.
   const lines = (v) => (v || []).join("\n");
   const split = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
 
-  function machineCard(m, data, api, reload) {
+  function machineCard(m, data, api, note = "") {
     const st = { ...m, tunnel: m.tunnel ? { ...m.tunnel, private_key: "" } : null, backup: m.backup ? { include: [], ...m.backup } : null };
-    const status = h("span", { class: "muted small", "aria-live": "polite" });
     const body = h("div", { class: "form-grid" });
     const box = (key, label, help, rows = 3, fmt = (v) => v) => {
       const input = h("textarea", { rows, spellcheck: "false" });
@@ -460,8 +490,8 @@ window.FleetdeckSettings = (() => {
       input.oninput = () => { st[key] = split(input.value); };
       return field(label, input, help);
     };
-    const txt = (obj, key, label, help, type = "text") => {
-      const input = h("input", { type, value: obj[key] ?? "", autocomplete: "off", spellcheck: "false" });
+    const txt = (obj, key, label, help, type = "text", limits = {}) => {
+      const input = h("input", { type, value: obj[key] ?? "", required: type === "number", ...limits, autocomplete: "off", spellcheck: "false" });
       input.oninput = () => { obj[key] = type === "number" ? Number(input.value) : input.value; };
       return field(label, input, help);
     };
@@ -482,7 +512,7 @@ window.FleetdeckSettings = (() => {
         ...(kind === "proxmox" ? [box("protect", "Protect guests", "One VMID per line. Shown but never updated, e.g. the LXC the dashboard runs in. Reboots and snapshots are blocked too.")] : []),
         box("monitor_only", `Monitor only (${guestWord})`, "Checked and reported, never updated. Reboots and snapshots stay allowed."),
         field("Update commands", cmds, `One per line: ${kind === "proxmox" ? "VMID, guest or node name" : "instance name or this entry's name"} = command run as root instead of the OS upgrade.`),
-        txt(st, "backup_max_age_hours", "Flag backups older than (hours)", "0 turns backup tracking off.", "number"),
+        txt(st, "backup_max_age_hours", "Flag backups older than (hours)", "0 turns backup tracking off.", "number", { min: 0 }),
       );
     } else {
       const mon = h("input", { type: "checkbox" });
@@ -504,9 +534,9 @@ window.FleetdeckSettings = (() => {
         type.value = b.type;
         type.onchange = () => { b.type = type.value; drawBackup(); };
         kids.push(field("Kind", type));
-        if (b.type === "path") kids.push(txt(b, "path", "Folder or file (full path on the machine)"));
-        else kids.push(txt(b, "repository", "Repository", "As restic -r or borg take it."), txt(b, "env_file", "Settings file on the machine (optional)", "VAR=value lines such as RESTIC_PASSWORD_FILE, so the password stays on the machine."));
-        kids.push(txt(b, "max_age_hours", "Flag once older than (hours)", "", "number"));
+        if (b.type === "path") kids.push(txt(b, "path", "Folder or file (full path on the machine)", "", "text", { required: true }));
+        else kids.push(txt(b, "repository", "Repository", "As restic -r or borg take it.", "text", { required: true }), txt(b, "env_file", "Settings file on the machine (optional)", "VAR=value lines such as RESTIC_PASSWORD_FILE, so the password stays on the machine."));
+        kids.push(txt(b, "max_age_hours", "Flag once older than (hours)", "", "number", { min: 1 }));
         const inc = h("textarea", { rows: 2, spellcheck: "false" });
         inc.value = lines(b.include);
         inc.oninput = () => { b.include = split(inc.value); };
@@ -516,48 +546,57 @@ window.FleetdeckSettings = (() => {
     };
     drawBackup();
     if (!st.can_backup) backup.querySelector("input").disabled = true;
-    const parts = [body, h("h4", {}, "Backups"), backup];
+    const parts = [body, h("h3", {}, "Backups"), backup];
     if (st.tunnel) {
       const t = st.tunnel;
+      const port = { min: 1, max: 65535 };
       const key = h("input", { type: "password", autocomplete: "off", placeholder: t.private_key_set ? "configured, leave blank to keep" : "" });
       key.oninput = () => { t.private_key = key.value; };
-      parts.push(h("h4", {}, "WireGuard tunnel"),
+      parts.push(h("h3", {}, "WireGuard tunnel"),
         h("p", { class: "muted small" }, "Changes apply after a restart. To add or remove a tunnel, use the Machines page."),
         h("div", { class: "form-grid" },
-          txt(t, "endpoint", "Machine's public address"), txt(t, "port", "WireGuard UDP port", "", "number"),
-          txt(t, "target_port", "Its SSH port", "", "number"), txt(t, "local_port", "Local port on this dashboard", "", "number"),
+          txt(t, "endpoint", "Machine's public address"), txt(t, "port", "WireGuard UDP port", "", "number", port),
+          txt(t, "target_port", "Its SSH port", "", "number", port), txt(t, "local_port", "Local port on this dashboard", "", "number", port),
           txt(t, "address", "Dashboard's tunnel address"), txt(t, "peer_address", "Machine's tunnel address"),
           txt(t, "peer_public_key", "Machine's public key"), field("Dashboard's private key", key, "Stored encrypted; never shown.")));
     }
-    const save = h("button", { class: "primary", type: "button", disabled: !data.writable }, `Save ${m.name}`);
-    save.onclick = async () => {
-      status.textContent = "Saving ...";
-      try {
-        const payload = { ...st, revision: useRevision(data.revision) };
-        if (payload.tunnel) delete payload.tunnel.private_key_set;
-        const r = await api("/api/settings/machines", { method: "PUT", body: JSON.stringify(payload) });
-        savedRevision(r.revision);
-        await reload(r.restart_needed.length ? `Saved ${m.name}. ${r.restart_needed.join(", ")} apply after a restart.` : `Saved ${m.name}. Applies on the next check.`);
-      } catch (e) { status.textContent = e.message; }
-    };
-    return h("details", { class: "source-card" }, h("summary", {}, h("strong", {}, m.name), ` (${{ proxmox: "Proxmox", incus: "Incus", host: "Linux host" }[kind]})`),
-      ...parts, h("div", { class: "row" }, save, status));
+    const { row } = saveRow(`Save ${m.name}`, data.writable, async () => {
+      const payload = { ...st, revision: useRevision(data.revision) };
+      if (payload.tunnel) {
+        payload.tunnel = { ...payload.tunnel };
+        delete payload.tunnel.private_key_set;
+      }
+      const r = await api("/api/settings/machines", { method: "PUT", body: JSON.stringify(payload) });
+      saved(r);
+      // Only this card is drawn again: the others may hold edits that are not saved yet.
+      const now = await api("/api/settings/machines");
+      const same = now.machines.find((x) => x.kind === m.kind && x.name === m.name);
+      const fresh = machineCard(same || m, now, api, savedText(r, "Saved. Applies on the next check."));
+      fresh.open = true;
+      card.replaceWith(fresh);
+      document.dispatchEvent(new Event("fleetdeck:dirty"));
+    }, note);
+    const card = h("details", { class: "source-card", "data-settings-form": true }, h("summary", {}, h("strong", {}, m.name), ` (${{ proxmox: "Proxmox", incus: "Incus", host: "Linux host" }[kind]})`),
+      ...parts, row);
+    return card;
   }
 
-  async function mountMachines(root, api, note) {
+  async function mountMachines(root, api) {
     const data = await api("/api/settings/machines");
     seedRevision(data.revision);
-    const reload = (msg) => mountMachines(root, api, msg);
     const d = data.dashboard_set;
-    const set = [d.monitor_only && `${d.monitor_only} monitor-only`, d.update_commands && `${d.update_commands} update command(s)`, d.backup_places && `${d.backup_places} backup place(s)`].filter(Boolean);
+    const set = [d.monitor_only && `${d.monitor_only} monitor-only`, d.update_commands && `${d.update_commands} update command${d.update_commands === 1 ? "" : "s"}`, d.backup_places && `${d.backup_places} backup place${d.backup_places === 1 ? "" : "s"}`].filter(Boolean);
     root.replaceChildren(
       h("h2", {}, "Machines"),
       h("p", { class: "muted" }, "Options for each connected machine: what to hide, protect or only monitor, custom update commands, backup tracking and tunnels. Add and connect machines on the Machines page."),
       ...(set.length ? [h("p", { class: "muted small" }, `Also set from the dashboard (kept in its database, still honoured): ${set.join(", ")}.`)] : []),
-      ...(data.machines.length ? data.machines.map((m) => machineCard(m, data, api, reload)) : [h("p", { class: "muted" }, "No machines yet.")]),
-      h("p", { class: "muted", "aria-live": "polite", role: "status" }, note || ""),
+      ...(data.machines.length ? data.machines.map((m) => machineCard(m, data, api)) : [h("p", { class: "muted" }, "No machines yet. ", h("a", { href: "/machines" }, "Add a machine"), ".")]),
     );
   }
 
-  return { mountServices, mountSecrets, mountSection, mountNotify, mountGuarded, mountMachines };
+  const dirtyForms = () => [...document.querySelectorAll("[data-settings-form][data-dirty]")];
+
+  return {
+    dirtyForms, revision: savedRevision, set onSaved(fn) { onSaved = fn; }, mountServices, mountSecrets, mountSection, mountNotify, mountGuarded, mountMachines,
+  };
 })();

@@ -14,22 +14,12 @@ function mk(tag, props = {}, ...kids) {
   return el;
 }
 
-// The server's errors are JSON ({"detail": "..."}): show just the text.
-function errText(body) {
-  try { return JSON.parse(body).detail || body; } catch { return body; }
-}
-
 async function consoleApi(path, opts = {}) {
   const headers = { "Content-Type": "application/json" };
   if (consoleToken) headers["X-Console-Token"] = consoleToken;
   const r = await fetch(path, { ...opts, headers });
-  if (!r.ok) {
-    if (r.status === 401) setLocked(true);
-    const e = new Error(errText(await r.text()));
-    e.status = r.status;
-    throw e;
-  }
-  return r.json();
+  if (r.status === 401) setLocked(true);
+  return (await window.FleetdeckUI.check(r)).json();
 }
 
 async function initConsole() {
@@ -84,6 +74,10 @@ async function openRun(id) {
   $("#run-confirm").value = "";
   $("#run-password").value = "";
   $("#run-unlock-msg").textContent = "";
+  $("#run-root").checked = false;
+  // Nothing of the previous machine may stay selected.
+  $("#run-container").replaceChildren(mk("option", { value: "" }, `${v.target.name} itself`));
+  $("#run-history").replaceChildren(mk("option", { value: "" }, "None yet"));
   setRunning(false);
   setLocked(!consoleToken);
   updateRunsAs();
@@ -98,20 +92,29 @@ function updateRunsAs() {
   $("#run-root-row").hidden = !c.value;
 }
 
+// Also runs after each command. It must keep the chosen container: falling back to the machine itself would send
+// the next command to the host, as root.
 async function loadRunExtras() {
   const sel = $("#run-container");
-  sel.replaceChildren(mk("option", { value: "" }, `${runTarget.target.name} itself`));
-  updateRunsAs();
+  const id = runTarget.target.id;
   try {
-    const r = await consoleApi(`/api/targets/${encodeURIComponent(runTarget.target.id)}/containers`);
-    for (const c of r.containers) sel.append(mk("option", { value: c.id }, `${c.name} (${c.state})`));
+    const r = await consoleApi(`/api/targets/${encodeURIComponent(id)}/containers`);
+    if (runTarget.target.id !== id) return;
+    const chosen = sel.value;
+    const chosenName = sel.selectedOptions[0]?.textContent.split(" (")[0];
+    const options = r.containers.map((c) => mk("option", { value: c.id }, `${c.name} (${c.state})`));
+    if (chosen && !r.containers.some((c) => c.id === chosen)) options.push(mk("option", { value: chosen }, `${chosenName} (not found)`));
+    sel.replaceChildren(mk("option", { value: "" }, `${runTarget.target.name} itself`), ...options);
+    sel.value = chosen;
+    updateRunsAs();
   } catch { /* no Docker, or locked: the machine itself still works */ }
   try {
     const r = await consoleApi("/api/console/audit?kind=run&limit=200");
-    const mine = r.rows.filter((x) => x.target_id === runTarget.target.id).map((x) => x.command);
+    if (runTarget.target.id !== id) return;
+    const mine = r.rows.filter((x) => x.target_id === id).map((x) => x.command);
     const seen = [...new Set(mine)].slice(0, 20);
     $("#run-history").replaceChildren(
-      mk("option", { value: "" }, "History…"),
+      mk("option", { value: "" }, seen.length ? "Pick a command…" : "None yet"),
       ...seen.map((c) => mk("option", { value: c }, c.split("\n")[0].slice(0, 80))),
     );
   } catch { /* history is a convenience */ }
@@ -119,12 +122,19 @@ async function loadRunExtras() {
 
 function setRunning(running) {
   $("#run-go").disabled = running;
+  $("#run-go").textContent = running ? "Running…" : "Run";
   $("#run-stop").hidden = !running;
+  $("#run-stop").disabled = false;
 }
 
 async function startRun(confirmName = null) {
   const command = $("#run-command").value.trim();
-  if (!command) return;
+  if (!command) {
+    $("#run-status").textContent = "Enter a command first.";
+    $("#run-command").focus();
+    return;
+  }
+  if ($("#run-go").disabled) return; // Ctrl+Enter while one is running
   const body = {
     target: runTarget.target.id,
     command,
@@ -169,7 +179,7 @@ async function pollRun(offset) {
       return;
     }
     setRunning(false);
-    const word = { done: "finished", failed: "failed", stopped: "stopped", timeout: "timed out" }[r.status] || r.status;
+    const word = { done: "Finished", failed: "Failed", stopped: "Stopped", timeout: "Timed out" }[r.status] || r.status;
     const rc = r.rc != null ? `, exit code ${r.rc}` : "";
     const secs = r.duration != null ? `, ${r.duration} s` : "";
     $("#run-status").textContent = `${word}${rc}${secs}${r.error ? `: ${r.error}` : ""}`;
@@ -182,14 +192,18 @@ async function pollRun(offset) {
 
 $("#run-unlock-go").onclick = async () => {
   $("#run-unlock-msg").textContent = "";
+  $("#run-unlock-go").disabled = true;
   try {
     const r = await consoleApi("/api/console/unlock", { method: "POST", body: JSON.stringify({ password: $("#run-password").value }) });
     consoleToken = r.token;
     $("#run-password").value = "";
     setLocked(false);
+    $("#run-command").focus();
     loadRunExtras();
   } catch (e) {
     $("#run-unlock-msg").textContent = e.message;
+  } finally {
+    $("#run-unlock-go").disabled = false;
   }
 };
 $("#run-password").addEventListener("keydown", (e) => {
@@ -200,13 +214,22 @@ $("#run-confirm-go").onclick = () => startRun($("#run-confirm").value);
 $("#run-command").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); startRun(null); }
 });
-$("#run-stop").onclick = () => consoleApi(`/api/console/runs/${runId}/stop`, { method: "POST" }).catch(() => {});
+$("#run-stop").onclick = async () => {
+  $("#run-stop").disabled = true;
+  $("#run-status").textContent = "Stopping…";
+  try {
+    await consoleApi(`/api/console/runs/${runId}/stop`, { method: "POST" });
+  } catch (e) {
+    $("#run-stop").disabled = false;
+    $("#run-status").textContent = `Could not stop it: ${e.message}`;
+  }
+};
 $("#run-container").onchange = updateRunsAs;
 $("#run-history").onchange = (e) => {
   if (e.target.value) $("#run-command").value = e.target.value;
   e.target.value = "";
 };
-$("#run-copy").onclick = () => navigator.clipboard?.writeText($("#run-out").textContent);
+$("#run-copy").onclick = () => window.FleetdeckUI.copy($("#run-out").textContent, $("#run-copy"));
 $("#run-lock").onclick = async () => {
   await consoleApi("/api/console/lock", { method: "POST" }).catch(() => {});
   setLocked(true);

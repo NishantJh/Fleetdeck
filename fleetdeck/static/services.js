@@ -1,6 +1,6 @@
 "use strict";
 
-// The Services tab. Read-only catalogue from /api/services; the only write is hide/unhide.
+// The Services tab: the catalogue from /api/services. Edits (hide, group, link) are kept in Fleetdeck, never on a machine.
 const SERVICE_CATEGORY_ORDER = [
   "Media",
   "Home automation",
@@ -152,17 +152,52 @@ function serviceCard(service) {
     ? `<button class="svc-act" data-set-service-url="${esc(service.id)}" title="Set the URL this card opens (stored in Fleetdeck, not on the machine)">Link</button>`
     : "";
   const foot = editing
-    ? `<div class="svc-foot"><span class="svc-actions">${move}${link}${action}</span></div>${urlOpen ? `<form class="svc-url-form" data-service-url-form data-service-id="${esc(service.id)}">
-        <input name="url" type="url" maxlength="2048" value="${esc(service.configured_url || "")}" placeholder="${esc(primary?.url || "https://…")}" aria-label="URL for ${esc(service.name)}">
-        <button class="small primary" type="submit">Save</button>
-        ${service.configured_url ? `<button class="small" type="button" data-clear-service-url="${esc(service.id)}">Clear</button>` : ""}
-        <button class="small" type="button" data-cancel-service-url>Cancel</button>
-      </form>` : ""}`
+    ? `<div class="svc-foot"><span class="svc-actions">${move}${link}${action}</span></div>${urlOpen ? '<div data-form-slot="url"></div>' : ""}`
     : "";
   const avail = availabilityChip(service);
   return `<article class="svc${service.hidden ? " is-hidden-service" : ""}${down ? " is-stopped" : ""}${editing ? " is-editing" : ""}${secondary.length ? " has-more" : ""}" data-service-id="${esc(service.id)}">
     ${main}${avail}${extras}${foot}
   </article>`;
+}
+
+// The two forms on this tab are kept as nodes and moved into each new render, so a poll never clears what you type.
+const serviceForms = { add: null, url: null };
+
+function serviceUrlForm(service) {
+  return `<form class="svc-url-form" data-service-url-form data-service-id="${esc(service.id)}">
+      <input name="url" type="url" maxlength="2048" required value="${esc(service.configured_url || "")}" placeholder="${esc(service.links?.[0]?.url || "https://…")}" aria-label="URL for ${esc(service.name)}">
+      <span class="svc-url-actions"><button class="small primary" type="submit">Save</button>
+      ${service.configured_url ? `<button class="small" type="button" data-clear-service-url="${esc(service.id)}">Clear</button>` : ""}
+      <button class="small" type="button" data-cancel-service-url>Cancel</button></span>
+      <p class="bad form-error" role="alert"></p>
+    </form>`;
+}
+
+function serviceAddForm() {
+  return `<form class="service-add" data-add-link-form autocomplete="off">
+      <label>Name <input name="name" placeholder="Router" required maxlength="80"></label>
+      <label>Address <input name="url" type="url" placeholder="http://192.168.1.1:8080" required maxlength="2048"></label>
+      <label>Group <input name="category" placeholder="Other" maxlength="40" list="service-groups"></label>
+      <label>Machine (optional) <input name="machine" maxlength="80"></label>
+      <datalist id="service-groups">${SERVICE_CATEGORY_ORDER.map((name) => `<option value="${esc(name)}">`).join("")}</datalist>
+      <span class="service-add-actions"><button class="small primary" type="submit">Add</button><button class="small" type="button" data-add-link-cancel>Cancel</button></span>
+      <p class="bad form-error" role="alert"></p>
+    </form>`;
+}
+
+function fromMarkup(markup) {
+  const box = document.createElement("template");
+  box.innerHTML = markup;
+  return box.content.firstElementChild;
+}
+
+// Finds the same control again after a render, to give it the focus back.
+function serviceFocusSelector(node) {
+  if (node.id) return `#${CSS.escape(node.id)}`;
+  const card = node.closest("article[data-service-id]");
+  const data = [...node.attributes].find((attribute) => attribute.name.startsWith("data-"));
+  const own = data ? `[${data.name}="${CSS.escape(data.value)}"]` : node.classList[0] ? `.${node.classList[0]}` : node.localName;
+  return `${card ? `article[data-service-id="${CSS.escape(card.dataset.serviceId)}"] ` : ""}${own}`;
 }
 
 let availabilityRequest = 0;
@@ -206,7 +241,7 @@ function availabilityMarkup(data) {
   const empty = !data.last_checked_at && !data.samples_7d
     ? `<p class="muted avail-notes">No probes yet. The first probe runs shortly after probes are turned on; the chart fills in as results arrive.</p>`
     : "";
-  const since = data.since ? `<p class="muted avail-notes">History since ${esc(new Date(data.since).toLocaleString())}.</p>` : "";
+  const since = data.since ? `<p class="muted avail-notes">History since ${esc(window.FleetdeckDates.dateTime(data.since))}.</p>` : "";
   return `${url}${off}
     <div class="avail-top"><span class="avail-pill is-${state}"><i aria-hidden="true"></i>${stateLabel}</span>${last}</div>
     <div class="avail-stats">
@@ -253,6 +288,37 @@ document.addEventListener("load", (event) => {
   img.closest(".svc-icon")?.classList.add("has-img");
 }, true);
 
+// Only touches the page when something changed, and keeps forms, open link menus, focus and the text cursor.
+let paintedServices = null;
+function paintServices(el, markup) {
+  if (paintedServices === markup) return;
+  paintedServices = markup;
+  const active = el.contains(document.activeElement) ? document.activeElement : null;
+  const again = active && serviceFocusSelector(active);
+  const selection = active && [active.selectionStart, active.selectionEnd];
+  const open = [...el.querySelectorAll(".svc-more[open]")].map((more) => more.closest("article").dataset.serviceId);
+  el.innerHTML = markup;
+  const slots = { add: el.querySelector('[data-form-slot="add"]'), url: el.querySelector('[data-form-slot="url"]') };
+  if (!slots.add) serviceForms.add = null;
+  else slots.add.replaceWith(serviceForms.add ||= fromMarkup(serviceAddForm()));
+  if (!slots.url) serviceForms.url = null;
+  else {
+    const service = state.services.services.find((item) => item.id === state.serviceUrlFor);
+    if (serviceForms.url?.dataset.serviceId !== service.id) serviceForms.url = fromMarkup(serviceUrlForm(service));
+    slots.url.replaceWith(serviceForms.url);
+  }
+  for (const card of el.querySelectorAll("article")) {
+    if (open.includes(card.dataset.serviceId)) card.querySelector(".svc-more")?.setAttribute("open", "");
+  }
+  const search = $("#service-search");
+  search.addEventListener("focus", () => search.removeAttribute("readonly"), { once: true });
+  const target = active?.isConnected ? active : again && el.querySelector(again);
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  if (typeof selection[0] !== "number") return;
+  try { target.setSelectionRange(...selection); } catch { /* an input type without a text cursor */ }
+}
+
 function renderServices() {
   const el = $("#services");
   if (!servicesEnabled()) {
@@ -295,15 +361,6 @@ function renderServices() {
   const sources = state.services.sources || [];
   const failed = sources.filter((source) => source.error);
   const sourceNote = failed.length ? `<p class="muted service-source-error">${failed.map((source) => `${esc(source.name)}: ${esc(source.error)}`).join(" · ")}</p>` : "";
-  const keepForm = state.serviceAdding ? el.querySelector("form[data-add-link-form]") : null;
-  const form = state.serviceAdding ? `<form class="service-add" data-add-link-form autocomplete="off">
-      <input name="name" placeholder="Name" required maxlength="80" aria-label="Name">
-      <input name="url" type="url" placeholder="https://router.lan or http://192.168.1.1:8080" required maxlength="2048" aria-label="Address">
-      <input name="category" placeholder="Group (e.g. Network)" maxlength="40" list="service-groups" aria-label="Group">
-      <input name="machine" placeholder="Machine (optional)" maxlength="80" aria-label="Machine">
-      <datalist id="service-groups">${SERVICE_CATEGORY_ORDER.map((name) => `<option value="${esc(name)}">`).join("")}</datalist>
-      <button class="small primary" type="submit">Add</button><button class="small" type="button" data-add-link-cancel>Cancel</button>
-    </form>` : "";
   const live = all.filter((x) => !x.hidden);
   const running = live.filter((x) => x.state === "running").length;
   const down = live.filter(isDown).length;
@@ -311,35 +368,20 @@ function renderServices() {
   const machines = new Set(live.map((x) => x.machine).filter(Boolean)).size;
   const markup = `<div class="svc-hero">
       <label class="svc-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="service-search" name="fleetdeck-service-filter" type="search" placeholder="Search services, machines, images" value="${esc(state.serviceQuery || "")}" autocomplete="off" autocapitalize="off" spellcheck="false"${document.activeElement?.id === "service-search" ? "" : " readonly"} data-1p-ignore="true" data-lpignore="true" data-form-type="other" aria-label="Search services"><kbd>/</kbd></label>
-      <div class="svc-summary"><span><i class="ok"></i>${running} running</span>${down ? `<span><i class="bad"></i>${down} stopped</span>` : ""}${updates ? `<span><i class="acc"></i>${updates} updates</span>` : ""}<span>${machines} machine${machines === 1 ? "" : "s"}</span><span class="muted">${esc(checked)}</span></div>
+      <input id="service-search" name="fleetdeck-service-filter" type="search" placeholder="Search services, machines, images" value="${esc(state.serviceQuery || "")}" autocomplete="off" autocapitalize="off" spellcheck="false" readonly data-1p-ignore="true" data-lpignore="true" data-form-type="other" aria-label="Search services"><kbd>/</kbd></label>
+      <div class="svc-summary"><span><i class="ok"></i>${running} running</span>${down ? `<span><i class="bad"></i>${down} stopped</span>` : ""}${updates ? `<span><i class="acc"></i>${updates} update${updates === 1 ? "" : "s"}</span>` : ""}<span>${machines} machine${machines === 1 ? "" : "s"}</span><span class="muted">${esc(checked)}</span></div>
     </div>
     <div class="services-toolbar">${chips}<span class="svc-tools">
       ${query ? `<button class="small" data-clear-service-search>Clear search</button>` : ""}
       <button class="small${state.serviceEditing ? " primary" : ""}" data-toggle-service-edit aria-pressed="${!!state.serviceEditing}" title="Show the group picker and the hide/remove buttons on each card">${state.serviceEditing ? "Done editing" : "Edit"}</button>
       <button class="small" data-add-link title="Add one clickable card for an address, such as a router. Nothing is discovered or monitored.">Add service link</button>
       <a class="button small" href="/settings#services" title="Add another machine, such as a NAS, so its containers are discovered automatically (list only).">Add machine</a>
-      ${sources.length ? `<button class="small" data-scan-sources title="Read the container list of ${sources.length} other machine(s). Read-only.">Scan other machines</button>` : ""}
+      ${sources.length ? `<button class="small" data-scan-sources title="Read the container list of ${sources.length} other machine${sources.length === 1 ? "" : "s"}. Read-only.">Scan other machines</button>` : ""}
       <button class="small" data-refresh-services title="Read the last Docker scan again; run Check container updates to refresh it">Reload</button>
       ${hidden ? `<button class="small" data-toggle-hidden-services aria-pressed="${state.showHiddenServices}">${state.showHiddenServices ? "Hide hidden" : `Hidden (${hidden})`}</button>` : ""}
       ${support ? `<button class="small" data-toggle-support-services aria-pressed="${state.showSupportServices}">${state.showSupportServices ? "Hide support" : `Support (${support})`}</button>` : ""}
-    </span></div>${form}${sourceNote}${sections ? `<div class="svc-board">${sections}</div>` : empty}`;
-  if (keepForm) {
-    // Polling re-renders must not rebuild the Add link form: keep the node and its focus.
-    const active = keepForm.contains(document.activeElement) ? document.activeElement : null;
-    const start = active?.selectionStart;
-    const end = active?.selectionEnd;
-    el.innerHTML = markup.replace(/<form class="service-add"[\s\S]*?<\/form>/, "<div data-form-slot></div>");
-    el.querySelector("[data-form-slot]").replaceWith(keepForm);
-    if (active) {
-      active.focus();
-      try { active.setSelectionRange(start, end); } catch { /* input type without a selection */ }
-    }
-  } else if (el.innerHTML !== markup) {
-    el.innerHTML = markup;
-  }
-  const searchInput = $("#service-search");
-  if (searchInput) searchInput.addEventListener("focus", () => searchInput.removeAttribute("readonly"), { once: true });
+    </span></div>${state.serviceAdding ? '<div data-form-slot="add"></div>' : ""}${sourceNote}${sections ? `<div class="svc-board">${sections}</div>` : empty}`;
+  paintServices(el, markup);
   if (!serviceSearchReady) {
     serviceSearchReady = true;
     state.serviceQuery = "";
@@ -348,12 +390,39 @@ function renderServices() {
   }
 }
 
-async function serviceCall(path, options) {
+// Runs one change. With a title, a failure opens a dialog (you asked for it); without, it goes in the banner.
+async function serviceCall(path, options, { title = "", button = null } = {}) {
+  if (button) button.disabled = true;
   try {
     state.services = await api(path, options);
     state.errors = {};
   } catch (error) {
-    state.errors = { services: error.message };
+    paintedServices = null; // puts a picker back on the saved value
+    if (title) window.FleetdeckUI.message({ title, text: error.message });
+    else state.errors = { services: error.message };
+  } finally {
+    if (button) button.disabled = false;
+  }
+  render();
+}
+
+// Saves one of the forms. It stays open with the reason when the server refuses, so nothing has to be typed again.
+async function submitServiceForm(form, path, body, close) {
+  const button = form.querySelector('[type="submit"]');
+  const error = form.querySelector(".form-error");
+  const label = button.textContent;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Saving…";
+  error.textContent = "";
+  try {
+    state.services = await api(path, { method: "POST", body: JSON.stringify(body) });
+    close();
+  } catch (problem) {
+    error.textContent = problem.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
   render();
 }
@@ -363,8 +432,7 @@ async function setServiceHidden(id, hidden) {
     await api("/api/services/hidden", { method: "POST", body: JSON.stringify({ service_ids: [id], hidden }) });
     await load();
   } catch (error) {
-    state.errors = { services: error.message };
-    render();
+    window.FleetdeckUI.message({ title: `Could not ${hidden ? "hide" : "unhide"} the service`, text: error.message });
   }
 }
 
@@ -383,11 +451,6 @@ document.addEventListener("input", (event) => {
   if (event.target.id !== "service-search") return;
   state.serviceQuery = event.target.value;
   renderServices();
-  const input = $("#service-search");
-  if (input) {
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  }
 });
 
 document.addEventListener("change", (event) => {
@@ -396,7 +459,7 @@ document.addEventListener("change", (event) => {
   serviceCall("/api/services/category", {
     method: "POST",
     body: JSON.stringify({ service_ids: [select.dataset.moveService], category: select.value }),
-  });
+  }, { title: "Could not move the service" });
 });
 
 document.addEventListener("submit", (event) => {
@@ -404,17 +467,12 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const id = event.target.dataset.serviceId;
-    state.serviceUrlFor = null;
-    return serviceCall("/api/services/url", {
-      method: "POST",
-      body: JSON.stringify({ service_id: id, url: (data.url || "").trim() }),
-    });
+    return submitServiceForm(event.target, "/api/services/url", { service_id: id, url: (data.url || "").trim() }, () => { state.serviceUrlFor = null; });
   }
   if (!event.target.matches("[data-add-link-form]")) return;
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.target));
-  state.serviceAdding = false;
-  serviceCall("/api/services/links", { method: "POST", body: JSON.stringify({ ...data, category: data.category || "Other" }) });
+  submitServiceForm(event.target, "/api/services/links", { ...data, category: data.category || "Other" }, () => { state.serviceAdding = false; });
 });
 
 document.addEventListener("click", (event) => {
@@ -423,13 +481,16 @@ document.addEventListener("click", (event) => {
     const d = act.dataset;
     if (d.addLink !== undefined || d.addLinkCancel !== undefined) {
       state.serviceAdding = d.addLink !== undefined;
-      return renderServices();
+      renderServices();
+      return serviceForms.add?.querySelector("input").focus();
     }
     if (d.removeLink) {
-      if (!confirm("Remove this link card? Nothing on the machine changes.")) return;
-      return serviceCall(`/api/services/links/${encodeURIComponent(d.removeLink)}`, { method: "DELETE" });
+      window.FleetdeckUI.confirm({ title: "Remove this link card?", text: "Nothing on the machine changes.", ok: "Remove", danger: true }).then((ok) => {
+        if (ok) serviceCall(`/api/services/links/${encodeURIComponent(d.removeLink)}`, { method: "DELETE" }, { title: "Could not remove the link" });
+      });
+      return;
     }
-    if (d.scanSources !== undefined) return serviceCall("/api/services/scan?force=true", { method: "POST" });
+    if (d.scanSources !== undefined) return serviceCall("/api/services/scan?force=true", { method: "POST" }, { title: "Could not scan the other machines", button: act });
     if (d.toggleDense !== undefined) {
       state.serviceDense = !state.serviceDense;
       remember.set("serviceDense", state.serviceDense);
@@ -446,7 +507,8 @@ document.addEventListener("click", (event) => {
     }
     if (d.setServiceUrl !== undefined) {
       state.serviceUrlFor = state.serviceUrlFor === d.setServiceUrl ? null : d.setServiceUrl;
-      return renderServices();
+      renderServices();
+      return serviceForms.url?.querySelector("input").focus();
     }
     if (d.cancelServiceUrl !== undefined) {
       state.serviceUrlFor = null;
@@ -457,7 +519,7 @@ document.addEventListener("click", (event) => {
       return serviceCall("/api/services/url", {
         method: "POST",
         body: JSON.stringify({ service_id: d.clearServiceUrl, url: "" }),
-      });
+      }, { title: "Could not clear the link" });
     }
     if (d.toggleSvcGroup !== undefined) {
       const set = collapsedGroups();
@@ -489,5 +551,8 @@ document.addEventListener("click", (event) => {
     remember.set("showSupportServices", state.showSupportServices);
     return render();
   }
-  if (el.dataset.refreshServices !== undefined) load(true);
+  if (el.dataset.refreshServices !== undefined) {
+    el.disabled = true;
+    load(true).finally(() => { el.disabled = false; });
+  }
 });
