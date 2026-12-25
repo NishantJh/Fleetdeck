@@ -632,7 +632,15 @@ def add_settings_routes(
     lock: asyncio.Lock,
     editable: Callable[[], None],
     first_run: bool,
+    changed: Callable[[], None] = lambda: None,
 ) -> None:
+    """``changed`` marks saved settings that wait for a restart, so the page offers Apply."""
+
+    def needs_restart(names: list[str]) -> list[str]:
+        if names:
+            changed()
+        return names
+
     def text() -> str:
         return paths.config.read_text() if paths.config.exists() else ""
 
@@ -787,7 +795,7 @@ def add_settings_routes(
                 validated = await asyncio.to_thread(ob.write_raw, paths, apply(ob.read_raw(paths), req))
             except (ValueError, ValidationError) as e:
                 raise HTTPException(400, _form_message(e)) from None
-        return {"saved": True, "restart_needed": live(validated), "revision": _revision()}
+        return {"saved": True, "restart_needed": needs_restart(live(validated)), "revision": _revision()}
 
     @app.get("/api/settings/schedule")
     async def get_schedule():
@@ -1007,7 +1015,7 @@ def add_settings_routes(
                 holder_old.backup = holder_new.backup
             if req.kind == "host" and old.tunnel != new.tunnel:
                 restart = ["Tunnel"]  # the tunnel is dialled at start
-        return {"saved": True, "restart_needed": restart, "revision": _revision()}
+        return {"saved": True, "restart_needed": needs_restart(restart), "revision": _revision()}
 
     def _audit(row: dict) -> None:
         store = getattr(app.state, "store", None)
@@ -1029,14 +1037,14 @@ def add_settings_routes(
             if throttle is not None:
                 throttle.failed(ip)
             _audit({"kind": f"{kind}-failed", "user": user, "ip": ip})
-            raise HTTPException(403, "wrong password")
+            raise HTTPException(403, "Wrong password.")
         if throttle is not None:
             throttle.succeeded(ip)
         return user
 
-    async def _save_guarded(request: Request, req: GuardedIn, kind: str, apply, warn, changed):
+    async def _save_guarded(request: Request, req: GuardedIn, kind: str, apply, warn, differs):
         """Revision check, password, validate, report lock-out risks, write. ``warn(validated)`` lists what could cut
-        the person off; they are saved only on a second request with ``confirm``. ``changed(new, old)`` names the
+        the person off; they are saved only on a second request with ``confirm``. ``differs(new, old)`` names the
         settings that differ from the running ones (all of these need a restart)."""
         if first_run:
             raise HTTPException(409, "create the admin login first")
@@ -1055,7 +1063,8 @@ def add_settings_routes(
             except (ValueError, ValidationError) as e:
                 raise HTTPException(400, _form_message(e)) from None
         _audit({"kind": kind, "user": user, "ip": client_ip(request), "warnings": warnings})
-        return {"saved": True, "warnings": [], "restart_needed": changed(validated, cfg), "revision": _revision()}
+        restart = needs_restart(differs(validated, cfg))
+        return {"saved": True, "warnings": [], "restart_needed": restart, "revision": _revision()}
 
     def _console_changed(new: AppConfig, old: AppConfig) -> list[str]:
         return ["Console"] if new.console != old.console else []
@@ -1174,6 +1183,7 @@ def add_settings_routes(
         return {
             "revision": _revision(),
             "writable": paths.writable(),
+            "has_auth": cfg.auth is not None,
             "restart_pending": _network_changed(c, cfg),
             **_view_extra(request),
             "public_url": c.public_url or "",

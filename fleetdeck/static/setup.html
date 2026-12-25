@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fleetdeck setup</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=38">
-  <script src="/static/theme.js?v=11"></script>
+  <link rel="stylesheet" href="/static/style.css?v=99">
+  <script src="/static/theme.js?v=12"></script>
 </head>
 <body class="management-page">
   <header>
@@ -57,6 +57,24 @@
     <div id="notice"></div>
     <div id="page-heading" class="setup-page-heading" hidden><h2 id="page-title">Machines</h2><p id="page-description" class="muted">Add and connect the sources Fleetdeck checks.</p></div>
 
+    <section id="apply" class="panel" hidden>
+      <h2>Apply</h2>
+      <p class="muted" id="apply-text">Changes are saved. Apply them to start using them on the dashboard.</p>
+      <button id="apply-btn" class="primary">Apply and open the dashboard</button>
+    </section>
+
+    <nav id="settings-nav" class="settings-nav" aria-label="Settings sections" hidden>
+      <a href="#settings-services">Services</a>
+      <a href="#settings-schedule">Schedule</a>
+      <a href="#settings-security">Security</a>
+      <a href="#settings-updates">Updates</a>
+      <a href="#settings-machines">Machines</a>
+      <a href="#settings-notify">Notifications</a>
+      <a href="#settings-console">Run command</a>
+      <a href="#settings-network">Network</a>
+      <a href="#advanced">Configuration</a>
+    </nav>
+
     <section id="unlock" class="panel" hidden>
       <h2>Enter the setup code</h2>
       <p class="muted">Only someone who can see this server's logs can set it up, so nobody else on your network can claim the admin login. The code is in a log line like <code>Setup code: ...</code> and changes every time the container starts.</p>
@@ -89,7 +107,7 @@
         </div>
         <div id="restore-preview" hidden>
           <p id="restore-summary"></p>
-          <label class="check"><input type="checkbox" id="restore-ack"> Use this backup's login, machines and keys, and restart</label>
+          <label class="check-row"><input type="checkbox" id="restore-ack"> Use this backup's login, machines and keys, and restart</label>
           <div><button type="button" id="restore-go" class="primary" disabled>Restore and restart</button></div>
         </div>
       </details>
@@ -112,12 +130,6 @@
       </div>
     </section>
 
-    <section id="apply" class="panel" hidden>
-      <h2>Apply</h2>
-      <p class="muted" id="apply-text">Changes are saved. Apply them to start using them on the dashboard.</p>
-      <button id="apply-btn" class="primary">Apply and open the dashboard</button>
-    </section>
-
     <section id="settings-secrets" class="panel" hidden></section>
     <section id="settings-services" class="panel" hidden></section>
     <section id="settings-schedule" class="panel" hidden></section>
@@ -130,10 +142,10 @@
 
     <section id="advanced" class="panel" hidden>
       <h2>Configuration</h2>
-      <p class="muted">Edit config.yaml for checks, notifications, protected guests and dashboard settings.</p>
+      <p class="muted">Everything above in one file, config.yaml, for advanced edits.</p>
       <p class="muted">Checked before it's saved. See <code>config.example.yaml</code> in the repository for every setting.</p>
       <textarea id="config-text" spellcheck="false" rows="24" aria-label="Configuration YAML" readonly></textarea>
-      <div class="row"><button id="config-save" class="primary" disabled>Save configuration</button> <span id="config-status" class="muted" aria-live="polite"></span></div>
+      <div class="row save-row"><button id="config-save" class="primary" disabled>Save configuration</button> <button id="config-reset" type="button" hidden>Discard edits</button> <span id="config-status" class="save-status muted" role="status"></span></div>
     </section>
   </main>
 
@@ -221,8 +233,8 @@
   </template>
 
   <script src="/static/format.js?v=1"></script>
-  <script src="/static/tools.js?v=1"></script>
-  <script src="/static/settings.js?v=8"></script>
-  <script src="/static/setup.js?v=14"></script>
+  <script src="/static/tools.js?v=2"></script>
+  <script src="/static/settings.js?v=9"></script>
+  <script src="/static/setup.js?v=15"></script>
 </body>
 </html>

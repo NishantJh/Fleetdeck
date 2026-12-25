@@ -127,7 +127,7 @@ def add_console_routes(
         console.audit({**row, "ip": ip, "user_agent": request.headers.get("user-agent", "")[:200]})
         if not ok:
             throttle.failed(ip, req.password)
-            raise HTTPException(403, "wrong password")
+            raise HTTPException(403, "Wrong password.")
         throttle.succeeded(ip)
         return {"token": console.unlock(ip), "unlock_minutes": ccfg.unlock_minutes}
 

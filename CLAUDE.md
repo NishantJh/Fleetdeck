@@ -68,6 +68,7 @@ Setup and security
 
 Front end (served from `fleetdeck/static/`, packaged via `pyproject.toml`)
 - `index.html`, `app.js`, `style.css`: the dashboard.
+- `tools.js`: loaded first on every page. `FleetdeckUI` has the shared readable errors, in-app confirm/message dialogs and copy; use it instead of `alert`/`confirm`.
 - `services.js`: the Services tab (cards, categories, search, hide/unhide).
 - `setup.html`, `setup.js`: the setup page.
 - `console.js`: the Run command dialog. `terminal.html`/`.js`/`.css`: the terminal window, served at `/terminal` with its

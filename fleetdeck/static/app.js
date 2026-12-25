@@ -62,8 +62,7 @@ state.view = ["all", "machines", "containers", "services"].includes(savedScopeVi
 const active = () => state.targets.filter((v) => !v.hidden);
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  const r = await window.FleetdeckUI.check(await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts }));
   return r.json();
 }
 
@@ -139,7 +138,13 @@ function matchesKpi(v, filter) {
 const selectable = (v) => canUpgrade(v.target) && !v.check?.error && actionablePackages(v.check).length > 0 && !v.hidden && !v.blocked && !v.active_job && !v.monitor_only;
 const MONITOR_TIP = "Monitor only: checked and reported; Fleetdeck installs no updates. Reboots, backups and snapshots remain available.";
 const canReboot = (t) => canUpgrade(t) && !t.no_reboot;
-const BUSY = { start: "Booting up", upgrade: "updating", check: "Checking", reboot: "rebooting", rollback: "rolling back", backup: "backing up", stacks: "Checking Docker", "stack-update": "updating Docker", "dockhand-update": "updating containers" };
+const BUSY = { start: "Booting up", upgrade: "Updating", check: "Checking", reboot: "Rebooting", rollback: "Rolling back", backup: "Backing up", stacks: "Checking containers", "stack-update": "Updating containers", "dockhand-update": "Updating containers" };
+// The same words for a job everywhere: its name in Activity, and in error messages.
+const JOB_LABEL = { start: "Boot up", upgrade: "OS update", check: "OS check", reboot: "Reboot", rollback: "Rollback", backup: "Backup", stacks: "Container check", "stack-update": "Container update", "dockhand-update": "Container update" };
+const JOB_STATUS = { queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed" };
+const jobLabel = (action) => JOB_LABEL[action] || action;
+const jobStatus = (status) => JOB_STATUS[status] || status;
+const { confirm: uiConfirm, message: uiMessage } = window.FleetdeckUI;
 
 function detailsCloseButton(id, scope) {
   const label = `Close ${scope === "os" ? "OS update" : "container"} details`;
@@ -238,7 +243,7 @@ function managerLink(v, label) {
 
 // One header: each domain owns its status, metrics, check time and action.
 function machineTableHead(withBackup) {
-  return `<thead><tr class="column-headings"><th scope="col" aria-label="Selection"></th><th scope="col">Machine</th><th scope="col" class="section-start">Status</th><th scope="col">Updates</th><th scope="col" title="Check results for this row’s OS or containers; never the inventory sync time">Checked</th>${withBackup ? '<th scope="col" class="section-start">Backup</th>' : ""}<th scope="col" class="section-start row-actions-heading">Actions</th></tr></thead>`;
+  return `<thead><tr class="column-headings"><th scope="col"><span class="visually-hidden">Select</span></th><th scope="col">Machine</th><th scope="col" class="section-start">Status</th><th scope="col">Updates</th><th scope="col" title="Check results for this row’s OS or containers; never the inventory sync time">Checked</th>${withBackup ? '<th scope="col" class="section-start">Backup</th>' : ""}<th scope="col" class="section-start row-actions-heading">Actions</th></tr></thead>`;
 }
 
 function osCheckTime(v) {
@@ -309,7 +314,7 @@ function rowHtml(v, withBackup, relation = {}, mobile = false) {
     html = `<article class="mc-card${relation.context ? " is-context" : ""}${v.hidden ? " is-hidden" : ""}" data-machine-row="${esc(t.id)}">
       <div class="mc-header"><div class="machine-main"><span class="state" title="${esc(t.status)}"><span class="dot ${DOT[t.status] || ""}"></span></span><span class="machine-name">${esc(t.name)}</span></div></div>
       <div class="mc-meta-row"><div class="machine-meta"><span class="chip type-chip">${esc(kindLabel(t))}</span>${self}${cs}${note}${showOs && os ? `<span class="machine-os" title="${esc(os)}">${esc(compactOS(os))}</span>` : ""}${!showOs ? dockerMeta : ""}${monitor}</div></div>
-      ${showOs ? `<section class="mc-os-scope" aria-label="${esc(t.name)} operating system"><div class="mc-scope-title">Operating system</div><div class="mc-status-group">${osStatus}<div class="mc-check-line"><span class="mc-check-time">${c?.error ? "Attempt" : "Checked"} ${c ? ago(c.checked_at) : "Never"}</span></div></div>
+      ${showOs ? `<section class="mc-os-scope" aria-label="${esc(t.name)} operating system"><div class="mc-scope-title">Operating system</div><div class="mc-status-group">${osStatus}<div class="mc-check-line"><span class="mc-check-time">${c?.error ? "Attempt" : "Checked"} ${c ? ago(c.checked_at) : "never"}</span></div></div>
       ${hasMetrics || reboot ? `<div class="mc-counts os-metrics">${metrics}${reboot ? `<span class="mc-reboot">${reboot}</span>` : rebootSlot}</div>` : ""}
       ${action ? `<div class="mc-footer"><div class="mc-action">${action}</div>${more}</div>` : `<div class="mc-utility-row">${more}</div>`}</section>` : ""}
       ${hasContainers ? `<section class="mc-containers" aria-label="${esc(t.name)} containers"><div class="mc-scope-title">${containerScope(v)}</div>${showOs && dockerMeta ? `<div class="mc-container-version">${dockerMeta}</div>` : ""}<button class="container-status-hit" data-open-docker="${esc(t.id)}" data-container-filter="all" data-focus-key="container-status:${esc(t.id)}" aria-expanded="${state.containerExpanded.has(t.id)}" aria-label="Container status for ${esc(t.name)}; view details">${containerStatus(v)}</button><div class="mc-container-check muted">${containerCheckTime(v, true)}</div>${dockerCell(v)}<div class="scope-actions">${relation.context ? "" : containerRowAction(v)}${rowMenu(v, "containers")}</div></section>` : ""}
@@ -370,7 +375,7 @@ function render() {
     ${kpi("security", secMachines, "bad", plural(secMachines, "Machine with OS security updates", "Machines with OS security updates"))}
     ${kpi("reboot", reboot, "reboot", plural(reboot, "Machine requiring reboot", "Machines requiring reboot"))}
     ${kpi("recheck", recheck, "muted", plural(recheck, "Machine needing OS recheck", "Machines needing OS recheck"))}
-    ${hosts.length ? kpi("containers", hosts.filter(v => containerSummary(v).updates > 0).length, "container-tone", "Hosts with container image updates") : ""}`);
+    ${hosts.length ? kpi("containers", hosts.filter(v => containerSummary(v).updates > 0).length, "container-tone", plural(hosts.filter(v => containerSummary(v).updates > 0).length, "Host with container image updates", "Hosts with container image updates")) : ""}`);
   $("#overview-count").textContent = `${active().length} ${plural(active().length, "machine", "machines")}`;
   $("#schedule-status").innerHTML = scheduleStat();
   html("#check-os", `${icon("refresh")}<span>Check OS updates</span>`);
@@ -454,7 +459,7 @@ function render() {
     </div>`;
   }).join("") || (state.view === "containers" && !hosts.length ? `<div class="empty"><h3>No container hosts discovered</h3><p class="muted">Configure a Dockhand mapping or enable native Docker discovery. Refresh inventory reads saved results; it does not start update checks.</p></div>` : state.filter ? `<div class="empty"><h3>No matching machines</h3><p class="muted">Click the selected KPI again to show all machines.</p></div>` : `<div class="empty"><h3>No machines yet</h3><p class="muted">Add a Proxmox node, an Incus server or any Linux host, and it shows up here with its updates, backups and state.</p><a class="button primary" href="/setup">Add machines</a></div>`));
   const unknown = active().filter((v) => !v.dockhand && dockerEnabled(v) && v.target.updatable && v.check?.docker_installed == null && !v.stacks).length;
-  html("#containers", containersVisible() ? `${hosts.some(v => dockerEnabled(v) && canUpgrade(v.target)) ? `<div class="containers-toolbar"><span class="muted">Native checks download Compose images after confirmation. Dockhand checks registry metadata.</span><button class="small" data-fetch-docker>Fetch image updates</button></div>` : ""}${unknown ? `<p class="muted discovery-note">Docker capability is not known on ${unknown} machine(s). <button class="small" data-discover-docker>Check OS updates to discover hosts</button></p>` : ""}` : "");
+  html("#containers", containersVisible() ? `${hosts.some(v => dockerEnabled(v) && canUpgrade(v.target)) ? `<div class="containers-toolbar"><span class="muted">Compares images with their registries. Nothing is installed or restarted.</span><button class="small" data-fetch-docker>Check images</button></div>` : ""}${unknown ? `<p class="muted discovery-note">It is not known yet whether ${unknown} ${plural(unknown, "machine runs", "machines run")} Docker. <button class="small" data-discover-docker>Check OS updates to discover hosts</button></p>` : ""}` : "");
   $(".view-tabs").hidden = !containersVisible();
   $("#view-services").hidden = !servicesEnabled();
   $("#groups").hidden = state.view === "services";
@@ -475,12 +480,13 @@ function render() {
   document.querySelectorAll("[data-machine-menu]").forEach((el) => el.setAttribute("aria-expanded", String(el.dataset.focusKey === machineMenuFocus)));
   document.querySelectorAll("[data-machine-info]").forEach((el) => el.setAttribute("aria-expanded", String(el.dataset.machineInfo === machineInfoId)));
 
-  $("#jobs").innerHTML = state.jobs.map((j) => {
+  html("#jobs", state.jobs.map((j) => {
     const cls = j.status === "failed" ? "bad" : j.status === "succeeded" ? "ok" : "";
     const icon = j.status === "running" || j.status === "queued" ? `<span class="spin"></span>` : "";
-    return `<li data-job="${j.id}" class="${state.logJob === j.id ? "sel" : ""}">
-      <span>${icon} ${esc(j.target_name)} · ${j.action}</span><span class="${cls}">${j.status}</span></li>`;
-  }).join("") || `<li class="muted">No jobs yet. Checks, updates, reboots and backups you start show up here.</li>`;
+    const chosen = state.logJob === j.id;
+    return `<li><button type="button" class="job-row${chosen ? " sel" : ""}" data-job="${esc(j.id)}" data-focus-key="job:${esc(j.id)}" aria-pressed="${chosen}">
+      <span class="job-name" title="${esc(`${j.target_name} · ${jobLabel(j.action)}`)}">${icon} ${esc(j.target_name)} · ${esc(jobLabel(j.action))}</span><span class="${cls}">${esc(jobStatus(j.status))}</span></button></li>`;
+  }).join("") || `<li class="muted job-empty">No jobs yet. Checks, updates, reboots and backups you start show up here.</li>`);
   if (focused && document.activeElement === document.body) {
     [...document.querySelectorAll("[data-focus-key]")].find((el) => el.dataset.focusKey === focused)?.focus({ preventScroll: true });
   }
@@ -634,8 +640,8 @@ function dockerModeFields() {
     ? "Link only: Fleetdeck does not read container status, check images or deploy containers. Use the configured manager for these actions. OS updates remain independent."
     : dockhand ? "Fleetdeck reads saved Dockhand reports and can request fresh digest checks when allowed. Container updates run in Dockhand and require confirmation when enabled. Choosing this provider does not start a check."
     : mode === "disabled" ? "Off: Fleetdeck will not check or update containers on this machine. OS updates remain independent."
-    : mode === "monitor" ? "Monitor only: checked and reported; Fleetdeck installs no container updates. Checks download Compose images after confirmation."
-    : "Fleetdeck checks download Compose images after confirmation. Stack updates require a separate confirmation. Choosing this does not start a check.";
+    : mode === "monitor" ? "Monitor only: checked and reported; Fleetdeck installs no container updates. Checks compare images with their registry."
+    : "Fleetdeck compares each image with its registry. Stack updates require a separate confirmation. Choosing this does not start a check.";
   $("#docker-external-fields").hidden = !external;
   $("#docker-manager-url").disabled = !external;
   $("#docker-manager-name").disabled = !external;
@@ -833,12 +839,17 @@ async function act(action, ids, { rebootIfRequired = false, snapshotFirst = fals
     const body = { action, target_ids: ids, reboot_if_required: rebootIfRequired, snapshot_first: snapshotFirst, destination, stack, prune };
     res = await api("/api/actions", { method: "POST", body: JSON.stringify(body) });
   } catch (e) {
-    alert(`Could not start ${action}: ${e.message}`);
+    uiMessage({ title: `Could not start: ${jobLabel(action)}`, text: e.message });
     return;
   }
   const rejected = Object.entries(res.rejected);
   // The server's reason already names the target; fall back to the id for unknown ones.
-  if (rejected.length) alert(rejected.map(([id, why]) => (why === "unknown target" ? `${id}: ${why}` : why)).join("\n"));
+  if (rejected.length) {
+    uiMessage({
+      title: res.jobs.length ? "Some machines were left out" : `Could not start: ${jobLabel(action)}`,
+      items: rejected.map(([id, why]) => (why === "unknown target" ? `${id}: ${why}` : why)),
+    });
+  }
   if (res.jobs.length === 1) {
     state.logJob = res.jobs[0].id;
     state.logLines = [];
@@ -857,7 +868,7 @@ async function act(action, ids, { rebootIfRequired = false, snapshotFirst = fals
 const CONFIRM = {
   checkall: {
     title: "What would you like to check?",
-    text: "Check OS updates only, or include containers. Fleetdeck native container checks download Compose images, using bandwidth and disk space. Dockhand checks registry metadata without downloading image layers. Nothing is installed or restarted.",
+    text: "Check OS updates only, or include containers. Container checks compare each image with its registry. An image is only downloaded when its registry can't answer. Nothing is installed or restarted.",
     ok: "Check OS & containers",
   },
   start: { title: "Boot up this guest?", text: "Starts the stopped VM or LXC through Proxmox. Its configured services and containers may start with it. No updates are installed. Requires VM.PowerMgmt permission in Proxmox.", ok: "Boot up" },
@@ -922,6 +933,7 @@ function confirmAction(action, ids) {
     $("#confirm-place-custom").checked = !!saved && !onDashboard;
     $("#confirm-place-path").value = onDashboard ? "" : saved;
     $("#confirm-place-remember").checked = !!saved;
+    $("#confirm-place-error").textContent = "";
   }
   $("#confirm-list").innerHTML = ids.map((id) => {
     const v = byId.get(id);
@@ -939,8 +951,8 @@ function confirmAction(action, ids) {
       ].filter(Boolean).join("");
     }
     if (action === "backup" || action === "stacks" || action === "dockhand") detail = "";
-    if (action === "checkall") detail = v?.dockhand ? "OS + Dockhand registry check (when allowed)" : nativeContainerHosts().some(host => host.target.id === id) ? "OS + native container image downloads" : "OS only";
-    if (action === "containers") detail = v?.dockhand ? "Dockhand · registry metadata only" : "Fleetdeck native · downloads Compose images";
+    if (action === "checkall") detail = v?.dockhand ? "OS + Dockhand registry check (when allowed)" : nativeContainerHosts().some(host => host.target.id === id) ? "OS + container images" : "OS only";
+    if (action === "containers") detail = v?.dockhand ? "Dockhand · registry metadata only" : "Fleetdeck · registry comparison";
     if (action === "reboot") {
       detail = v?.check?.reboot_required ? "reboot needed" : "";
       const t = v?.target;
@@ -997,7 +1009,7 @@ function confirmAction(action, ids) {
         await api("/api/dockhand/check", { method: "POST", body: JSON.stringify({ target_id: ids[0] }) });
         await load();
         schedule(1000);
-      } catch (e) { alert(`Could not start Dockhand check: ${e.message}`); }
+      } catch (e) { uiMessage({ title: "Could not start the Dockhand check", text: e.message }); }
       return;
     }
     if (action === "upgrade") state.selected.clear();
@@ -1006,13 +1018,12 @@ function confirmAction(action, ids) {
     if (action === "backup") {
       destination = $("#confirm-place-dashboard").checked ? "dashboard"
         : $("#confirm-place-custom").checked ? $("#confirm-place-path").value.trim() : null;
-      if ($("#confirm-place-custom").checked && !destination) { alert("Enter the folder to back up to, or choose the default place."); return; }
       if ($("#confirm-place-remember").checked) {
         // Choosing the default place and remembering it clears an earlier choice.
         try {
           const r = await api("/api/backup-places", { method: "PUT", body: JSON.stringify({ target_id: ids[0], path: destination }) });
           state.backupPlaces = r.backup_places;
-        } catch (e) { alert(`Could not save the backup folder: ${e.message}`); return; }
+        } catch (e) { uiMessage({ title: "Could not save the backup folder", text: `${e.message}\n\nThe backup was not started.` }); return; }
       }
     }
     act(action, ids, {
@@ -1036,7 +1047,7 @@ async function showLog(jobId) {
   // offset so lines are never appended twice.
   if (state.logJob !== jobId) return;
   state.logLines.splice(job.log_offset, Infinity, ...job.log);
-  $("#log-title").textContent = `${job.target_name} · ${job.action} · ${job.status}`;
+  $("#log-title").textContent = `${job.target_name} · ${jobLabel(job.action)} · ${jobStatus(job.status)}`;
   const rb = $("#rollback");
   rb.hidden = !(job.action === "upgrade" && job.snapshot && (job.status === "succeeded" || job.status === "failed"));
   // Not while the machine has a job queued or running (e.g. the rollback just started).
@@ -1082,9 +1093,7 @@ $("#cmd-form").addEventListener("submit", async (e) => {
     $("#cmd-dialog").close();
     render();
   } catch (err) {
-    let msg = err.message;
-    try { msg = JSON.parse(msg.slice(msg.indexOf(" ") + 1)).detail || msg; } catch { /* plain text */ }
-    $("#cmd-msg").textContent = msg;
+    $("#cmd-msg").textContent = err.message;
   }
 });
 
@@ -1092,7 +1101,7 @@ async function setMonitorOnly(id, on) {
   try {
     await api("/api/monitor-only", { method: "POST", body: JSON.stringify({ target_ids: [id], monitor_only: on }) });
   } catch (e) {
-    alert(`Could not change it: ${e.message}`);
+    uiMessage({ title: `Could not ${on ? "turn on monitor only" : "allow updates"}`, text: e.message });
     return;
   }
   for (const v of state.targets) if (v.target.id === id) v.monitor_only = on;
@@ -1104,7 +1113,7 @@ async function setHidden(id, hidden) {
   try {
     await api("/api/hidden", { method: "POST", body: JSON.stringify({ target_ids: [id], hidden }) });
   } catch (e) {
-    alert(`Could not ${hidden ? "hide" : "unhide"} it: ${e.message}`);
+    uiMessage({ title: `Could not ${hidden ? "hide" : "unhide"} the machine`, text: e.message });
     return;
   }
   for (const v of state.targets) if (v.target.id === id) v.hidden = hidden;
@@ -1134,8 +1143,11 @@ document.addEventListener("click", (e) => {
   if (el.dataset.stack) {
     const id = el.dataset.id, name = el.dataset.stack;
     const host = state.targets.find((v) => v.target.id === id)?.target.name || id;
-    if (!confirm(`Update ${name} on ${host}?\n\nPulls newer images and restarts the containers that changed. Stopped services stay stopped.`)) return;
-    act("stack-update", [id], { stack: name, prune: !!remember.get("pruneImages") });
+    uiConfirm({
+      title: `Update ${name} on ${host}?`,
+      text: "Pulls newer images and restarts the containers that changed. Stopped services stay stopped.",
+      ok: "Update stack",
+    }).then((ok) => { if (ok) act("stack-update", [id], { stack: name, prune: !!remember.get("pruneImages") }); });
   } else if (el.dataset.act === "docker") {
     setView("containers", el.dataset.id);
   } else if (el.dataset.act === "dockhand") {
@@ -1253,7 +1265,20 @@ document.addEventListener("change", (e) => {
   render();
 });
 
-$("#confirm-place-path").addEventListener("input", () => { $("#confirm-place-custom").checked = true; });
+// The folder is checked while the dialog is open, so a mistake doesn't lose the other choices.
+function backupPlaceError(show = true) {
+  const missing = !$("#confirm-place-row").hidden && $("#confirm-place-custom").checked && !$("#confirm-place-path").value.trim();
+  $("#confirm-place-error").textContent = missing && show ? "Enter the folder to back up to, or choose another place." : "";
+  $("#confirm-place-path").toggleAttribute("aria-invalid", missing && show);
+  return missing;
+}
+$("#confirm form").addEventListener("submit", (e) => {
+  if (e.submitter?.value !== "ok" || !backupPlaceError()) return;
+  e.preventDefault();
+  $("#confirm-place-path").focus();
+});
+$("#confirm-place-row").addEventListener("change", () => backupPlaceError(false));
+$("#confirm-place-path").addEventListener("input", () => { $("#confirm-place-custom").checked = true; backupPlaceError(false); });
 $("#refresh").onclick = refreshInventory;
 $("#show-hidden").onclick = () => {
   state.showHidden = !state.showHidden;
@@ -1263,14 +1288,20 @@ $("#show-hidden").onclick = () => {
 $("#test-notify").onclick = window.FleetdeckTools.testNotification;
 $("#rollback").onclick = async (e) => {
   const { rollbackJob: job, snapshot, name } = e.currentTarget.dataset;
-  if (!confirm(`Roll ${name} back to snapshot ${snapshot}? Everything changed on it since the snapshot is lost.`)) return;
+  const ok = await uiConfirm({
+    title: `Roll ${name} back?`,
+    text: `It goes back to snapshot ${snapshot}. Everything changed on it since the snapshot is lost.`,
+    ok: "Roll back",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const j = await api(`/api/jobs/${job}/rollback`, { method: "POST" });
     state.logJob = j.id;
     state.logLines = [];
     schedule(200);
   } catch (err) {
-    alert(`Could not roll back: ${err.message}`);
+    uiMessage({ title: "Could not roll back", text: err.message });
   }
 };
 window.FleetdeckTools.bindBackup($("#backup"), $("#backup-dialog"));
@@ -1284,12 +1315,14 @@ async function updateFleetdeck() {
   const info = state.selfUpdate;
   if (!info?.supported || state.selfUpdating) return;
   const where = info.target ? ` on ${info.target}` : "";
-  const ok = window.confirm(
-    `Update Fleetdeck to the newest image${where}?\n\n` +
-      "This pulls the image, then recreates the Fleetdeck container. The dashboard disconnects for a few seconds " +
+  const ok = await uiConfirm({
+    title: `Update Fleetdeck${where}?`,
+    text:
+      "This pulls the newest image, then recreates the Fleetdeck container. The dashboard disconnects for a few seconds " +
       "and may ask you to sign in again. Your data volume is not touched.\n\n" +
-      "If the new image cannot start, the dashboard stays down; recover on the host with docker compose up -d."
-  );
+      "If the new image cannot start, the dashboard stays down; recover on the host with docker compose up -d.",
+    ok: "Update Fleetdeck",
+  });
   if (!ok) return;
   state.selfUpdating = true;
   render();
@@ -1318,7 +1351,7 @@ async function updateFleetdeck() {
       state.selfUpdating = false;
       $("#self-update-wait").hidden = true;
       render();
-      alert(`Could not update Fleetdeck: ${e.message}`);
+      uiMessage({ title: "Could not update Fleetdeck", text: e.message });
       return;
     }
   }
@@ -1336,10 +1369,10 @@ async function updateFleetdeck() {
         state.selfUpdating = false;
         $("#self-update-wait").hidden = true;
         render();
-        alert(
-          `Fleetdeck could not update: ${last.detail || "see the log on the machine"}` +
-            (last.log ? `\n\nLog: ${last.log}` : "")
-        );
+        uiMessage({
+          title: "Fleetdeck could not update",
+          text: (last.detail || "See the log on the machine.") + (last.log ? `\n\nLog: ${last.log}` : ""),
+        });
         return;
       }
       if (status.instance && before && status.instance !== before) {

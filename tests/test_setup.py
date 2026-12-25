@@ -325,6 +325,23 @@ def test_config_editor(configured):
     assert client.post("/api/setup/apply").json() == {"restarting": True}
 
 
+def test_config_editor_does_not_undo_other_saves(configured):
+    client, tmp_path = configured
+    opened = client.get("/api/setup/config").json()
+    r = client.put("/api/settings/updates", json={"revision": opened["revision"], "max_parallel": 7})
+    assert r.status_code == 200, r.text
+    # The editor still holds the text from before that save.
+    stale = client.put("/api/setup/config", json={"yaml": opened["yaml"], "revision": opened["revision"]})
+    assert stale.status_code == 409
+    assert load_config(str(tmp_path / "config.yaml")).max_parallel == 7
+    fresh = client.get("/api/setup/config").json()
+    assert fresh["revision"] == r.json()["revision"]
+    saved = client.put("/api/setup/config", json={"yaml": fresh["yaml"], "revision": fresh["revision"]})
+    # A section form can save next with the revision this returned.
+    again = client.put("/api/settings/updates", json={"revision": saved.json()["revision"], "max_parallel": 3})
+    assert again.status_code == 200, again.text
+
+
 def test_read_only_legacy_config(tmp_path):
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir()

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fleetdeck</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=98">
+  <link rel="stylesheet" href="/static/style.css?v=99">
   <script src="/static/theme.js?v=12"></script>
 </head>
 <body class="dashboard-page">
@@ -32,7 +32,7 @@
     </div>
   </header>
 
-  <dialog id="backup-dialog">
+  <dialog id="backup-dialog" aria-label="Back up and restore">
     <form id="backup-form" method="dialog">
       <h3>Back up this dashboard</h3>
       <p class="muted">One file with the config, the login, the dashboard's SSH key, API tokens, tunnel keys and the job history. It is encrypted with a passphrase you choose; without the passphrase it can't be opened, and it can't be recovered if you forget it.</p>
@@ -97,7 +97,7 @@
             <div id="log-title" class="log-title">Select a job to see its output</div>
             <button id="rollback" class="small" hidden>Roll back to snapshot</button>
           </div>
-          <pre id="log"></pre>
+          <pre id="log" role="region" tabindex="0" aria-label="Job output"></pre>
         </div>
       </div>
     </section>
@@ -133,7 +133,7 @@
           <option value="disabled">Off</option>
         </select>
       </label>
-      <p id="docker-mode-help" class="muted">Fleetdeck checks download Compose images. Dockhand checks registry metadata. Choosing a provider does not start a check or install updates.</p>
+      <p id="docker-mode-help" class="muted">Fleetdeck compares each image with its registry. Choosing a provider does not start a check or install updates.</p>
       <div id="docker-external-fields" hidden>
         <label class="dlg-field">Manager name <input id="docker-manager-name" maxlength="80" placeholder="External manager"></label>
         <label class="dlg-field">Manager URL (optional) <input id="docker-manager-url" type="url" maxlength="2048" placeholder="https://manager.example"></label>
@@ -183,7 +183,8 @@
         <label class="check-row"><input type="radio" name="place" id="confirm-place-default" checked> The default place</label>
         <label class="check-row"><input type="radio" name="place" id="confirm-place-dashboard"> <span>On the dashboard: <code id="confirm-place-dashboard-path">its backup folder</code>, in a folder named after the machine</span></label>
         <label class="check-row"><input type="radio" name="place" id="confirm-place-custom"> A folder or network share on the machine:</label>
-        <input type="text" id="confirm-place-path" placeholder="/mnt/nas/backups" autocomplete="off" spellcheck="false" style="width:100%">
+        <input type="text" id="confirm-place-path" placeholder="/mnt/nas/backups" autocomplete="off" spellcheck="false" aria-label="Folder on the machine" aria-describedby="confirm-place-error">
+        <p class="bad" id="confirm-place-error" role="alert"></p>
         <p class="muted" id="confirm-place-hint">The folder must exist on the machine itself (for Proxmox, on the node, not in the dashboard's container); a network share has to be mounted there already. Only for Incus it is a folder in the dashboard's container. "On the dashboard" needs nothing on the machine: the archive is sent back over the connection the dashboard already uses.</p>
         <label class="check-row"><input type="checkbox" id="confirm-place-remember"> Always back up this machine here (leave unticked to choose each time)</label>
       </div>
@@ -211,15 +212,15 @@
     </form>
   </dialog>
 
-  <dialog id="cmd-dialog">
+  <dialog id="cmd-dialog" aria-labelledby="cmd-title">
     <form id="cmd-form" method="dialog">
       <h3 id="cmd-title">Update command</h3>
       <p class="muted">For machines with their own updater, such as <code>omv-upgrade</code> on OpenMediaVault. Update then runs this command as root instead of the built-in OS upgrade, with the same snapshot, live log and re-check. If it fails, the job fails: the OS upgrade is not tried instead. Scheduled security updates leave this machine alone. Leave it empty to go back to the built-in upgrade.</p>
       <p id="cmd-config" class="muted" hidden>Set in the config file, so it can only be changed there.</p>
-      <input type="text" id="cmd-command" maxlength="1000" autocomplete="off" spellcheck="false" placeholder="omv-upgrade">
+      <input type="text" id="cmd-command" aria-label="Update command" maxlength="1000" autocomplete="off" spellcheck="false" placeholder="omv-upgrade">
       <p class="muted">It runs as root, so enter the dashboard password to change it. The change is logged.</p>
-      <input type="password" id="cmd-password" autocomplete="current-password" placeholder="Dashboard password">
-      <p id="cmd-msg" class="bad"></p>
+      <input type="password" id="cmd-password" aria-label="Dashboard password" autocomplete="current-password" placeholder="Dashboard password">
+      <p id="cmd-msg" class="bad" role="alert"></p>
       <menu>
         <button value="cancel" formnovalidate>Cancel</button>
         <button id="cmd-save" class="primary">Save</button>
@@ -227,34 +228,34 @@
     </form>
   </dialog>
 
-  <dialog id="run-dialog" class="wide">
+  <dialog id="run-dialog" class="wide" aria-labelledby="run-title">
     <h3 id="run-title">Run command</h3>
     <div id="run-warn"></div>
     <div id="run-unlock" hidden>
       <p class="muted">The console is locked. Enter the dashboard password to unlock it; it locks again after a while without use.</p>
-      <input type="password" id="run-password" autocomplete="current-password" placeholder="Dashboard password">
+      <input type="password" id="run-password" aria-label="Dashboard password" autocomplete="current-password" placeholder="Dashboard password">
       <button id="run-unlock-go" class="primary">Unlock</button>
-      <p id="run-unlock-msg" class="bad"></p>
+      <p id="run-unlock-msg" class="bad" role="alert"></p>
     </div>
     <div id="run-main">
       <p class="muted"><b id="run-as">Runs as root</b></p>
       <label class="dlg-field">Where <select id="run-container"></select></label>
       <label class="check-row" id="run-root-row" hidden><input type="checkbox" id="run-root"> Run as root in the container</label>
-      <textarea id="run-command" rows="4" spellcheck="false" autocomplete="off" placeholder="Command (Ctrl+Enter runs it)"></textarea>
+      <textarea id="run-command" aria-label="Command" rows="4" spellcheck="false" autocomplete="off" placeholder="Command (Ctrl+Enter runs it)"></textarea>
       <div class="run-row">
-        <label>Timeout <input type="number" id="run-timeout" value="60" min="1" max="3600" class="run-num"> s</label>
-        <select id="run-history"></select>
+        <label>Stop after (seconds) <input type="number" id="run-timeout" value="60" min="1" max="3600" class="run-num"></label>
+        <label class="run-history">Earlier commands <select id="run-history"></select></label>
         <button id="run-go" class="primary">Run</button>
         <button id="run-stop" hidden>Stop</button>
         <button id="run-terminal" hidden title="An interactive terminal in a separate window">Open terminal</button>
       </div>
       <div id="run-confirm-row" hidden>
         <p class="bad" id="run-confirm-text"></p>
-        <input type="text" id="run-confirm" autocomplete="off" spellcheck="false" placeholder="Type the name to confirm">
+        <input type="text" id="run-confirm" aria-label="Name to confirm" autocomplete="off" spellcheck="false" placeholder="Type the name to confirm">
         <button id="run-confirm-go" class="primary">Run anyway</button>
       </div>
-      <pre id="run-out"></pre>
-      <p id="run-status" class="muted"></p>
+      <pre id="run-out" role="region" tabindex="0" aria-label="Command output"></pre>
+      <p id="run-status" class="muted" role="status"></p>
     </div>
     <menu>
       <button id="run-copy">Copy output</button>
@@ -264,10 +265,10 @@
   </dialog>
 
   <script src="/static/format.js?v=1"></script>
-  <script src="/static/tools.js?v=1"></script>
-  <script src="/static/containers.js?v=34"></script>
-  <script src="/static/services.js?v=19"></script>
-  <script src="/static/app.js?v=73"></script>
-  <script src="/static/console.js?v=2"></script>
+  <script src="/static/tools.js?v=2"></script>
+  <script src="/static/containers.js?v=35"></script>
+  <script src="/static/services.js?v=20"></script>
+  <script src="/static/app.js?v=74"></script>
+  <script src="/static/console.js?v=3"></script>
 </body>
 </html>

@@ -1,10 +1,106 @@
 "use strict";
 
+// Shared by every page: readable errors, in-app dialogs instead of the browser's own, and copying text.
+window.FleetdeckUI = (() => {
+  // "body.max_parallel" -> "Max parallel": the field names of the API are close to the labels on the page.
+  const fieldName = (loc) => {
+    const parts = (loc || []).filter((part) => typeof part === "string" && part !== "body");
+    const text = (parts.at(-1) || "").replaceAll("_", " ");
+    return text ? text[0].toUpperCase() + text.slice(1) : "";
+  };
+
+  // What the server said, in words: its errors are {"detail": "..."} or a list of invalid fields.
+  function errorText(status, body) {
+    let detail = body;
+    try { detail = JSON.parse(body).detail ?? body; } catch { /* plain text */ }
+    if (Array.isArray(detail)) {
+      detail = detail.map((x) => [fieldName(x.loc), String(x.msg || "is not valid").replace(/^Value error, /, "")].filter(Boolean).join(": ")).join(". ");
+    } else if (detail && typeof detail === "object") {
+      detail = JSON.stringify(detail);
+    }
+    detail = String(detail || "").trim();
+    // An HTML error page comes from a proxy in between, not from the dashboard.
+    if (!detail || detail.startsWith("<")) return `The server answered with an error (HTTP ${status}).`;
+    return detail;
+  }
+
+  // Throws a readable error for a failed response. An expired login goes to the login page, and back here after.
+  async function check(response) {
+    if (response.ok) return response;
+    const body = await response.text();
+    if (response.status === 401 && body === "login required") {
+      location.assign(`/login?next=${encodeURIComponent(location.pathname + location.hash)}`);
+      throw new Error("Your login has expired. Opening the login page.");
+    }
+    throw Object.assign(new Error(errorText(response.status, body)), { status: response.status });
+  }
+
+  const make = (tag, props = {}, ...kids) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...kids);
+    return el;
+  };
+
+  let dialogs = 0;
+  function show({ title, text = "", items = [], ok, cancel = null, danger = false }) {
+    return new Promise((resolve) => {
+      const id = `ui-dialog-${++dialogs}`;
+      const opener = document.activeElement;
+      const menu = make("menu");
+      const form = make("form", { method: "dialog" }, make("h3", { id }, title),
+        ...String(text).split("\n\n").filter(Boolean).map((part) => make("p", { className: "muted" }, part)));
+      if (items.length) form.append(make("ul", {}, ...items.map((item) => make("li", {}, item))));
+      if (cancel) menu.append(make("button", { value: "cancel" }, cancel));
+      menu.append(make("button", { value: "ok", className: danger ? "danger" : "primary" }, ok));
+      form.append(menu);
+      const dialog = make("dialog", { className: "ui-dialog" }, form);
+      dialog.setAttribute("aria-labelledby", id);
+      document.body.append(dialog);
+      dialog.addEventListener("close", () => {
+        const accepted = dialog.returnValue === "ok";
+        dialog.remove();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+        resolve(accepted);
+      }, { once: true });
+      dialog.showModal();
+      // Nothing that loses data is one stray Enter away.
+      menu.querySelector(danger && cancel ? '[value="cancel"]' : '[value="ok"]').focus();
+    });
+  }
+  const confirm = ({ ok = "Continue", cancel = "Cancel", ...rest }) => show({ ...rest, ok, cancel });
+  const message = ({ ok = "Close", ...rest }) => show({ ...rest, ok });
+
+  // Copies text and says so on the button. Plain-HTTP pages have no clipboard API: select the text instead.
+  const copyTimers = new WeakMap();
+  async function copy(text, button) {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      const area = make("textarea", { value: text, className: "copy-source" });
+      // Inside an open dialog, everything outside it is inert and can't be selected.
+      (button.closest("dialog") || document.body).append(area);
+      area.select();
+      copied = document.execCommand("copy");
+      area.remove();
+      button.focus({ preventScroll: true });
+    }
+    button.dataset.label ||= button.textContent;
+    button.textContent = copied ? "Copied" : "Could not copy";
+    clearTimeout(copyTimers.get(button));
+    copyTimers.set(button, setTimeout(() => { button.textContent = button.dataset.label; }, 1500));
+    return copied;
+  }
+
+  return Object.freeze({ errorText, check, confirm, message, copy });
+})();
+
 // Shared dashboard tools. Bind only controls; no backup or notification request runs on page load.
 (() => {
+  const ui = window.FleetdeckUI;
   async function api(path, options = {}) {
-    const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
-    if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+    const response = await ui.check(await fetch(path, { headers: { "Content-Type": "application/json" }, ...options }));
     return response.json();
   }
 
@@ -12,9 +108,11 @@
     try {
       const r = await api("/api/notify/test", { method: "POST" });
       const failed = Object.entries(r.errors);
-      alert(failed.length ? `Sent to ${r.sent}. Failed:\n${failed.map(([n, e]) => `${n}: ${e}`).join("\n")}` : `Sent to ${r.sent} target(s).`);
+      const sent = `Sent to ${r.sent} target${r.sent === 1 ? "" : "s"}.`;
+      if (failed.length) await ui.message({ title: "Some notifications failed", text: sent, items: failed.map(([n, e]) => `${n}: ${e}`) });
+      else await ui.message({ title: "Test notification sent", text: `${sent} Check your device.` });
     } catch (e) {
-      alert(`Could not send: ${e.message}`);
+      await ui.message({ title: "Could not send the test notification", text: e.message });
     }
   }
 
@@ -49,10 +147,11 @@
       if (pass.length < 12) return say("backup-msg", "Use a passphrase of at least 12 characters.", true);
       if (pass !== $("#backup-pass2").value) return say("backup-msg", "The two passphrases don't match.", true);
       say("backup-msg", "Encrypting…");
+      $("#backup-download").disabled = true;
       try {
         const r = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: pass }) });
-        if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-        const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "homelab-backup.hlmbackup";
+        await ui.check(r);
+        const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "fleetdeck-backup.hlmbackup";
         const url = URL.createObjectURL(await r.blob());
         const a = Object.assign(document.createElement("a"), { href: url, download: name });
         document.body.append(a);
@@ -62,6 +161,8 @@
         say("backup-msg", `Downloaded ${name}. Keep it somewhere safe, away from this server, and remember the passphrase.`);
       } catch (e) {
         say("backup-msg", `Could not make the backup: ${e.message}`, true);
+      } finally {
+        $("#backup-download").disabled = false;
       }
     };
 
@@ -94,7 +195,7 @@
         say("restore-msg", "");
       } catch (e) {
         backup.data = null;
-        say("restore-msg", e.message.replace(/^400 /, "").replace(/^\{"detail":"(.*)"\}$/, "$1"), true);
+        say("restore-msg", e.message, true);
       }
     };
 
