@@ -8,6 +8,8 @@ arrive (SSH streams live; the API-based executors report once the command ends).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import shlex
 import time
 from collections.abc import Callable
@@ -20,9 +22,29 @@ from .config import SSHConfig, unreadable
 from .models import ExecResult
 
 LineCallback = Callable[[str, str], None]
+# Nothing answered at all: the machine is off or cut off. A refused connection or a rejected login is not
+# in here, because something is running there and needs looking at.
+_OFFLINE_ERRNOS = {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ENETDOWN, errno.ETIMEDOUT}
 DEFAULT_TIMEOUT = 3600.0
 # Fail fast on a host that is down instead of waiting for the OS TCP timeout.
 CONNECT_TIMEOUT = 15.0
+
+
+class Unreachable(RuntimeError):
+    """The machine did not answer at all."""
+
+
+def is_offline(exc: BaseException | None) -> bool:
+    """Whether a failed *connection attempt* (or its cause) means the machine is off or cut off."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (Unreachable, TimeoutError, httpx.ConnectTimeout)):
+            return True
+        if isinstance(exc, OSError) and exc.errno in _OFFLINE_ERRNOS:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 class Executor(Protocol):
@@ -87,6 +109,20 @@ class SSHExecutor:
             kw["password"] = self.cfg.password
         return kw
 
+    @contextlib.asynccontextmanager
+    async def _connection(self):
+        manager = asyncssh.connect(**self._connect_kwargs())
+        try:
+            conn = await manager.__aenter__()
+        except (OSError, TimeoutError) as e:
+            if is_offline(e):
+                raise Unreachable(f"offline: {self.cfg.host} can't be reached") from e
+            raise
+        try:
+            yield conn
+        finally:
+            await manager.__aexit__(None, None, None)
+
     def _as_root(self, command: str) -> str:
         return f"sudo -n {command}" if self.cfg.sudo else command
 
@@ -102,7 +138,7 @@ class SSHExecutor:
                 if on_line:
                     on_line(name, line.rstrip("\n"))
 
-        async with asyncssh.connect(**self._connect_kwargs()) as conn:
+        async with self._connection() as conn:
             # Package output isn't always valid UTF-8; don't let one odd byte kill an upgrade log.
             proc = await conn.create_process(self._as_root(command), errors="replace")
             try:
@@ -148,7 +184,7 @@ class SSHExecutor:
                 if on_line and (text := line.decode(errors="replace").rstrip("\n")):
                     on_line("stderr", text)
 
-        async with asyncssh.connect(**self._connect_kwargs()) as conn:
+        async with self._connection() as conn:
             proc = await conn.create_process(self._as_root(f"sh -c {shlex.quote(script)}"), encoding=None)
             try:
                 await asyncio.wait_for(asyncio.gather(pump_out(proc.stdout), pump_err(proc.stderr)), timeout)

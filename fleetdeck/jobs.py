@@ -13,6 +13,7 @@ from pathlib import Path
 from . import detached
 from .backup_runs import DASHBOARD
 from .docker_management import external_settings
+from .executors import Unreachable
 from .inventory import Inventory
 from .models import (
     CheckResult,
@@ -623,7 +624,10 @@ class JobManager:
                 log.exception("job %s failed", job.id)
                 job.status, job.error = "failed", str(e) or type(e).__name__
                 job.log.append(f"!! {job.error}")
-                if job.action == "check":
+                if isinstance(e, Unreachable):
+                    # Not a failed check: keep the last result, and look again so the row says "Offline".
+                    self.inventory.invalidate()
+                elif job.action == "check":
                     self._record_check_error(job.target_id, job.error)
             finally:
                 # A cancelled job is still "running": shutdown() records it, as interrupted or to resume.
