@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .backup_runs import BackupRun
 from .config import AppConfig
-from .executors import Executor
+from .executors import Executor, is_offline
 from .models import Target
 from .power import GuestPower
 from .providers import Provider
@@ -31,6 +31,12 @@ def build_providers(cfg: AppConfig) -> list[Provider]:
     if cfg.demo:
         providers.append(DemoProvider())
     return providers
+
+
+def _as_offline(target: Target) -> Target:
+    return target.model_copy(
+        update={"status": "offline", "note": "offline", "updatable": False, "can_start": False, "can_backup": False}
+    )
 
 
 class Inventory:
@@ -67,9 +73,16 @@ class Inventory:
             for provider, res in zip(self.providers, results, strict=True):
                 if isinstance(res, BaseException):
                     log.warning("discovery failed for %s: %s", provider.name, res)
-                    errors[provider.name] = str(res) or type(res).__name__
                     # Keep what we knew before so one flaky provider doesn't blank the page.
-                    targets.update({k: v for k, v in self.targets.items() if v[0].source == provider.name})
+                    known = {k: v for k, v in self.targets.items() if v[0].source == provider.name}
+                    if not is_offline(res):
+                        errors[provider.name] = str(res) or type(res).__name__
+                    elif known:
+                        # Switched off: its machines say so themselves, so no error banner.
+                        known = {k: (_as_offline(t), ex) for k, (t, ex) in known.items()}
+                    else:
+                        errors[provider.name] = "offline, can't be reached"
+                    targets.update(known)
                     snapshots.update({k: v for k, v in self.snapshots.items() if k in targets})
                     backup_runs.update({k: v for k, v in self.backup_runs.items() if k in targets})
                     continue

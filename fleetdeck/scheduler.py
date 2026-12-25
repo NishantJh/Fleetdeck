@@ -206,7 +206,8 @@ class Scheduler:
         await self._wait(submitted, RUN_TIMEOUT)
         # A hung check (an SSH session that never returns) must not hold back the whole report.
         stuck = sorted({j.target_id for j in submitted if j.status in ("queued", "running")})
-        done = sorted({j.target_id for j in submitted} - set(stuck))
+        await self.inventory.refresh()  # a job that found its machine offline asks for a new look
+        done = sorted({j.target_id for j in submitted} - set(stuck) - self._offline())
         if self.vulns is not None and self.check_docker:
             try:
                 await self.vulns.scan_run(done)
@@ -214,6 +215,9 @@ class Scheduler:
                 log.exception("scanning Docker images failed")
         notes, skipped = await self._install_security_updates_in_window(done) if self.auto_security else ([], [])
         await self._report(done, stuck, notes, skipped)
+
+    def _offline(self) -> set[str]:
+        return {tid for tid, (target, _) in self.inventory.targets.items() if target.status == "offline"}
 
     async def _check_external(self, target_ids: list[str]) -> None:
         """The existing scheduled-Docker flag controls provider checks, never deployments."""
@@ -383,6 +387,9 @@ class Scheduler:
         # a new pending reboot, or a machine whose check started failing. Things that were fixed
         # since drop out, so they notify again if they come back.
         new = seen - self._last_seen
+        # A machine that is offline keeps what was said about it, so coming back doesn't repeat it.
+        offline = self._offline()
+        seen = seen | {s for s in self._last_seen if s[1] in offline}
         # What the dashboard installed by itself is always worth a message.
         if (new or notes) and self.notifier is not None:
             errors = await self.notifier.send(title, body)

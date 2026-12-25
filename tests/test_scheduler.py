@@ -192,6 +192,25 @@ async def _noop_refresh(force=False):
     return None
 
 
+async def test_offline_machine_is_quiet_and_not_repeated_when_it_returns(monkeypatch):
+    import fleetdeck.scheduler
+
+    monkeypatch.setattr(fleetdeck.scheduler, "POLL", 0)
+    pi = PkgExecutor(["curl"])
+    inv = _inventory((_target("pi4"), pi))
+    inv.refresh = _noop_refresh
+    notifier = RecordingNotifier()
+    sched = Scheduler(3600, inv, JobManager(inv), notifier)
+    await sched.run_once()
+
+    on = inv.targets["pi4"]
+    inv.targets["pi4"] = (on[0].model_copy(update={"status": "offline", "updatable": False}), on[1])
+    await sched.run_once()
+    inv.targets["pi4"] = on
+    await sched.run_once()
+    assert len(notifier.messages) == 1
+
+
 def test_schedule_api_and_test_notification(monkeypatch):
     cfg = AppConfig(demo=True, schedule=ScheduleConfig(check_every="6h"))
     with TestClient(create_app(cfg)) as client:
