@@ -821,7 +821,9 @@ class JobManager:
                 seen.setdefault((x.image, x.image_id), x)
         results = await asyncio.gather(
             *(
-                self.registry.check(image, x.repo_digests, x.tag_id, x.platform, container_id=x.image_id)
+                self.registry.check(
+                    image, x.repo_digests, x.tag_id, x.platform, container_id=x.image_id, manifest_id=x.manifest_id
+                )
                 for (image, _), x in seen.items()
             )
         )
