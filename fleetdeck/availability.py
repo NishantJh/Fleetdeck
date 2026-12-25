@@ -2,7 +2,13 @@
 
 Each visible card's main link is checked on a timer with a short HTTP GET (no redirects followed). 2xx, 3xx
 and 401/403 count as up (a login page means the service answers); everything else, a timeout or a connection
-error counts as down. Raw samples are kept for 48 h and rolled up per hour for ``keep_days``; history is keyed
+error counts as down. Certificates are not verified: the question is whether the service answers, nothing is sent
+to it, and homelab UIs are mostly self-signed or behind a private CA.
+
+A link that has never answered at all (name not found, refused, timed out from the dashboard's container) is
+"unreachable", not 0%: the dashboard can't tell it apart from a service it has no route to. The first successful
+probe drops those earlier failures. Raw samples are kept for 48 h and rolled up per hour for ``keep_days``; history
+is keyed
 by ``(service_id, url)``, so changing a card's link starts a fresh history.
 """
 
@@ -37,6 +43,7 @@ FIRST_PROBE_DELAY = 20.0
 DISABLED_POLL = 30.0
 RAW_RETENTION = timedelta(hours=48)
 HISTORY_WINDOW = timedelta(days=7)
+EVER = datetime(1970, 1, 1, tzinfo=UTC)
 BUCKETS = 24
 MAX_CONCURRENT_PROBES = 8
 USER_AGENT = f"Fleetdeck/{__version__} availability probe"
@@ -96,7 +103,7 @@ async def probe_url(url: str, timeout: float = 5.0, *, client: httpx.AsyncClient
         return ProbeResult(ok=False, error="not a usable http(s) address")
     own = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+        client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=False)
     started = time.monotonic()
     try:
         async with client.stream(
@@ -157,6 +164,11 @@ class MemoryProbeHistory:
         raw_cut, roll_cut = _utc(raw_before), _utc(rollups_before)
         self.samples = [row for row in self.samples if row[2].checked_at >= raw_cut]
         self.rollups = {key: value for key, value in self.rollups.items() if key[2] >= roll_cut}
+
+    def clear_service_probes(self, service_id: str, url: str) -> None:
+        key = (service_id, url)
+        self.samples = [row for row in self.samples if row[:2] != key]
+        self.rollups = {k: value for k, value in self.rollups.items() if k[:2] != key}
 
     def latest_service_probe(self, service_id: str, url: str) -> ProbeSample | None:
         found = [sample for sid, link, sample in self.samples if sid == service_id and link == url]
@@ -260,7 +272,11 @@ class AvailabilityMonitor:
             return 0
         targets = probe_targets(self._catalogue())
         if targets:
-            client = None if self._probe is not None else httpx.AsyncClient(follow_redirects=False, timeout=cfg.timeout)
+            client = (
+                None
+                if self._probe is not None
+                else httpx.AsyncClient(follow_redirects=False, timeout=cfg.timeout, verify=False)
+            )
             limit = asyncio.Semaphore(MAX_CONCURRENT_PROBES)
 
             async def one(target: ProbeTarget) -> None:
@@ -275,6 +291,12 @@ class AvailabilityMonitor:
                     except Exception as exc:  # noqa: BLE001 - a broken probe counts as down, others continue
                         message = str(exc) or type(exc).__name__
                         result = ProbeResult(ok=False, error=message[:200])
+                    if result.ok:
+                        up, total = self._history.service_probe_totals(
+                            target.service_id, target.url, EVER, rollups=True
+                        )
+                        if total and not up:
+                            self._history.clear_service_probes(target.service_id, target.url)
                     self._history.record_service_probe(
                         target.service_id,
                         target.url,
@@ -315,9 +337,11 @@ class AvailabilityMonitor:
         if url is None:
             return ServiceAvailabilityDetail(**common, **limits)
         summary = self._summary(entry.id, url, now)
+        unreachable = summary.state == "unreachable"
         latest = self._history.latest_service_probe(entry.id, url)
         start = _hour_floor(now) - timedelta(hours=BUCKETS - 1)
-        rows = {hour: (up, total) for hour, up, total in self._history.service_probe_rollups(entry.id, url, start)}
+        rollups = [] if unreachable else self._history.service_probe_rollups(entry.id, url, start)
+        rows = {hour: (up, total) for hour, up, total in rollups}
         buckets = []
         for offset in range(BUCKETS):
             hour = start + timedelta(hours=offset)
@@ -346,11 +370,17 @@ class AvailabilityMonitor:
         up_7, total_7 = self._history.service_probe_totals(
             service_id, url, _hour_floor(now - HISTORY_WINDOW), rollups=True
         )
+        state = "unknown" if latest is None else ("up" if latest.ok else "down")
+        # No HTTP answer now and never a successful probe: nothing to put a percentage on.
+        if state == "down" and latest.status_code is None:
+            if not self._history.service_probe_totals(service_id, url, EVER, rollups=True)[0]:
+                state = "unreachable"
+        unreachable = state == "unreachable"
         return ServiceAvailability(
             url=url,
-            state="unknown" if latest is None else ("up" if latest.ok else "down"),
-            uptime_24h=_percent(up_24, total_24),
-            uptime_7d=_percent(up_7, total_7),
+            state=state,
+            uptime_24h=None if unreachable else _percent(up_24, total_24),
+            uptime_7d=None if unreachable else _percent(up_7, total_7),
             samples_24h=total_24,
             samples_7d=total_7,
             last_checked_at=latest.checked_at if latest else None,
