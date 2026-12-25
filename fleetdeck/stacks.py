@@ -80,6 +80,9 @@ F="$F${US}$(lab $L.project.working_dir)${US}$(lab $L.project.config_files)"
 F="$F${US}{{.Config.Image}}${US}{{.Image}}${US}{{.State.Status}}${US}{{.Id}}"
 F="$F${US}{{.HostConfig.NetworkMode}}${US}{{.Name}}"
 docker inspect --format "$F" $ids 2>/dev/null
+# containerd image store: the platform manifest each container was made from. Its .Image is the multi-platform index,
+# which changes (new attestations, another platform rebuilt) while Compose rightly leaves the container alone.
+docker inspect --format "__M__${US}{{.Id}}${US}{{json .ImageManifestDescriptor}}" $ids 2>/dev/null
 # Ports, declared ports and networks: the services catalogue uses published host ports and macvlan IPs only.
 docker inspect --format "__P__${US}{{.Id}}${US}{{json .NetworkSettings.Ports}}" $ids 2>/dev/null
 docker inspect --format "__E__${US}{{.Id}}${US}{{json .Config.ExposedPorts}}" $ids 2>/dev/null
@@ -103,6 +106,8 @@ for img in $(docker inspect --format '{{.Config.Image}}' $ids 2>/dev/null | sort
   known=$(docker image inspect "$img" 2>/dev/null | grep -oE 'sha256:[0-9a-f]{64}' | sort -u | tr '
 ' ',')
   plat=$(docker image inspect --format '{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$img" 2>/dev/null)
+  # The JSON above does not list the platform's manifest; asking for the platform does (Docker 28+).
+  pm=$(docker image inspect --platform "$plat" --format '{{.Id}}' "$img" 2>/dev/null) && known="$known$pm"
   echo "__I__${US}${img}${US}${id}${US}${known%,}${US}${plat}"
   echo "__R__${US}${img}${US}$(docker image inspect --format '{{join .RepoDigests ","}}' "$img" 2>/dev/null)"
 done
@@ -431,6 +436,7 @@ def parse_scan(res: ExecResult, own_id: str | None = None) -> StacksResult:
     digests: dict[str, list[str]] = {}  # image reference -> its registry digests
     platforms: dict[str, str] = {}  # image reference -> os/arch[/variant] of the local image
     rows: list[list[str]] = []
+    manifests: dict[str, str] = {}  # container ID -> the platform manifest it was made from
     ports: dict[str, list[PortMapping]] = {}
     exposed: dict[str, list[int]] = {}
     networks: dict[str, list[NetworkAddress]] = {}
@@ -481,6 +487,12 @@ def parse_scan(res: ExecResult, own_id: str | None = None) -> StacksResult:
             parts = line.split(US)
             if len(parts) == 3:
                 digests[parts[1]] = [x for x in parts[2].split(",") if x]
+        elif line.startswith("__M__" + US):
+            parts = line.split(US, 2)
+            if len(parts) == 3:
+                digest = (_json_object(parts[2]) or {}).get("digest")
+                if isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                    manifests[parts[1]] = digest
         elif line.startswith("__P__" + US):
             parts = line.split(US, 2)
             if len(parts) == 3:
@@ -528,7 +540,8 @@ def parse_scan(res: ExecResult, own_id: str | None = None) -> StacksResult:
         now = local.get(image, "")
         # Same ID (classic store), or the container's ID is one of the tag's own manifests (containerd
         # store). Unknown tag: don't guess. A wrong "up to date" is better than a permanent false alarm.
-        outdated = bool(now) and now != image_id and image_id not in known.get(image, ())
+        manifest_id = manifests.get(cid, "")
+        outdated = bool(now) and now != image_id and not {image_id, manifest_id} & known.get(image, set())
         fallback = container_name if _NAME.match(container_name) else cid[:12]
         name = service if _NAME.match(service) else fallback
         entry = StackService(
@@ -537,6 +550,7 @@ def parse_scan(res: ExecResult, own_id: str | None = None) -> StacksResult:
             status=status,
             outdated=outdated,
             image_id=image_id,
+            manifest_id=manifest_id,
             tag_id=now,
             platform=platforms.get(image, ""),
             repo_digests=digests.get(image, []),

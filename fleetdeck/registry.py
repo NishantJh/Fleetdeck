@@ -104,6 +104,7 @@ class RegistryClient:
         image_id: str = "",
         platform: str = "",
         container_id: str = "",
+        manifest_id: str = "",
     ) -> Verdict:
         """Is what the machine runs current (``repo_digests``: the tag's RepoDigests)?
 
@@ -113,7 +114,10 @@ class RegistryClient:
 
         ``container_id`` is the image ID the **running container** was made from. When given, the answer is about
         that image, not merely about the tag: a pulled-but-not-recreated container stays an update, while an image
-        store that records the index or platform digest in a different place still counts as current."""
+        store that records the index or platform digest in a different place still counts as current.
+
+        ``manifest_id`` is the platform manifest that container was made from (containerd store). If the tag still
+        lists it, the content is the same even though the index moved, and Compose will not recreate it."""
         host, repo, tag, pinned = parse_ref(image)
         if pinned:
             return Verdict("unknown", "pinned", "pinned by digest: the tag is not followed")
@@ -123,6 +127,8 @@ class RegistryClient:
         # The tag's RepoDigests describe the tag; the container can be older than it. Prefer the container's
         # own ID when the caller has it, so we answer the question the badge asks.
         local = {container_id} if container_id else tag_ids
+        if manifest_id:
+            local.add(manifest_id)
         try:
             remote = await self.remote_digest(host, repo, tag)
         except RegistryError as e:

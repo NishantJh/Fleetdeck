@@ -255,7 +255,7 @@ class _Registry:
         self.status = status
         self.calls: list[tuple[str, list[str], str, str]] = []
 
-    async def check(self, image, repo_digests, image_id="", platform="", container_id=""):
+    async def check(self, image, repo_digests, image_id="", platform="", container_id="", manifest_id=""):
         self.calls.append((image, repo_digests, image_id, platform, container_id))
         return Verdict(self.status)
 
@@ -649,3 +649,13 @@ def test_parse_scan_reads_native_caddyfile_without_docker():
     assert "/etc/caddy/Caddyfile" in SCAN_SCRIPT and SCAN_SCRIPT.index("/etc/caddy/Caddyfile") < SCAN_SCRIPT.index(
         "__DOCKER__=none"
     )
+
+
+def test_a_container_on_the_tags_own_platform_manifest_is_not_outdated():
+    manifest = "sha256:" + "c" * 64
+    meta = US.join(["__M__", "b" * 64, f'{{"digest":"{manifest}"}}'])
+    images = (("web:1", "sha256:new", manifest),)
+    service = parse_scan(_scan(_row(), meta, images=images)).stacks[0].services[0]
+    assert service.manifest_id == manifest and not service.outdated
+    other = US.join(["__M__", "b" * 64, "null"])
+    assert parse_scan(_scan(_row(), other, images=images)).stacks[0].services[0].outdated

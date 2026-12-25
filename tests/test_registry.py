@@ -184,7 +184,7 @@ class FakeRegistry:
     def __init__(self, verdicts):
         self.verdicts, self.asked = verdicts, []
 
-    async def check(self, image, digests, image_id="", platform="", container_id=""):
+    async def check(self, image, digests, image_id="", platform="", container_id="", manifest_id=""):
         self.asked.append(image)
         return self.verdicts[image]
 
@@ -347,6 +347,15 @@ async def test_local_id_equal_to_the_platform_manifest_digest_is_current():
     # containerd store: the image ID is the platform manifest digest.
     c = _client(_index_handler(CFG))
     assert (await c.check("caddy:2", [f"caddy@sha256:{'9' * 64}"], AMD, "linux/amd64")).status == "current"
+
+
+async def test_index_moved_but_the_platform_manifest_did_not_is_current():
+    # postgres/caddy: only attestations or other platforms changed, so Compose leaves the old-index container running.
+    c = _client(_index_handler(CFG))
+    v = await c.check("caddy:2", [f"caddy@{D2}"], D2, "linux/amd64", container_id=OLD_CFG, manifest_id=AMD)
+    assert v.status == "current"
+    v = await c.check("caddy:2", [f"caddy@{D2}"], D2, "linux/amd64", container_id=OLD_CFG, manifest_id=OLD_CFG)
+    assert v.status == "update"
 
 
 async def test_unknown_platform_never_says_update_and_falls_back_to_pulling():
