@@ -705,6 +705,22 @@ def pull_script(stacks: list[Stack]) -> str:
     return "".join(out)
 
 
+def pull_images_script(images: list[str]) -> str:
+    """Pulls these images (restarting nothing), for containers made without Compose. A failing image is reported
+    on a ``__PULLFAIL__`` line, keyed by the image reference, and does not stop the others."""
+    out = [_PRELUDE.split("if docker compose", 1)[0]]
+    for image in images:
+        q = shlex.quote(image)
+        out.append(
+            f"echo {shlex.quote('== Checking ' + image)}\n"
+            f"o=$(docker pull --quiet {q} 2>&1); r=$?\n"
+            f'if [ $r -ne 0 ]; then printf "__PULLFAIL__%s%s%s%s\\n" "$US" {q} "$US" '
+            f"\"$(printf %s \"$o\" | tail -n 3 | tr '\\n\\t' '  ')\"; fi\n"
+        )
+    out.append("exit 0\n")
+    return "".join(out)
+
+
 def parse_pull_failures(stdout: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for line in stdout.splitlines():

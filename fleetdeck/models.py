@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 from urllib.parse import urlsplit
@@ -106,6 +107,15 @@ class DockerSettings(BaseModel):
     # Which known external manager runs the containers (see docker_management.EXTERNAL_MANAGERS);
     # None with mode "external" means a plain link to some other tool.
     manager: str | None = Field(None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    # Containers made without Compose that Fleetdeck may update (by container name). Off per container until
+    # chosen: an update rebuilds the container from its settings (see recreate.py).
+    standalone_updates: list[str] = Field(default_factory=list, max_length=500)
+
+    @field_validator("standalone_updates")
+    @classmethod
+    def _standalone_updates(cls, value: list[str]) -> list[str]:
+        names = sorted({v for v in value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", v)})
+        return names
 
     @field_validator("manager_name")
     @classmethod

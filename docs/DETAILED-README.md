@@ -159,6 +159,9 @@ Raspberry Pi OS), **dnf/yum**, **apk** (Alpine) and **pacman** (Arch).
   `snapshot_keep` (3) snapshots per guest, named `fleetdeck_<date>_<time>`, and never touches
   snapshots it didn't make. The button only covers the job's own snapshot while it is still kept
   and the job is still in Activity; roll back to anything older in Proxmox or Incus.
+* **Containers made without Compose:** listed as "Standalone" in the Docker panel and checked like the rest.
+  Updating one is off until you press **Allow updates** on its row (per container, saved with the machine's Docker
+  settings). See [below](#containers-made-without-compose).
 * **Docker Compose stacks:** the **Docker** button on any machine (host, VM or LXC) lists the Compose
   stacks running on it, found through the labels Compose puts on its containers, so no paths to set up.
   *Check for new images* asks each image's registry for the tag's current digest and compares it with what the
@@ -418,8 +421,9 @@ registry digests and do not pull; only images a registry can't settle are pulled
 registry metadata only. Scheduled rounds include containers when `schedule.check_docker: true` (the default; and, for
 Dockhand, `allow_checks: true`). Fleetdeck never edits Dockhand's own schedule.
 
-Native checks and updates cover Compose stacks, not standalone containers; the **Services** view lists standalone
-containers that look like a UI, but never updates them. Each service row shows its image state and the two image IDs
+Native checks cover Compose stacks and standalone containers (made with `docker run`, no Compose). Standalone
+containers are only updated after you press **Allow updates** on that container's row; see
+[Containers made without Compose](#containers-made-without-compose). Each service row shows its image state and the two image IDs
 compared (the container's and the tag's), which helps explain multi-platform images. Registry comparisons use both the
 tag's index digest and the platform manifest digest, so a current multi-platform image is not reported as an update.
 Dockhand rows also show review findings (new tags, pinned digests, held updates), local images and exclusions; coverage
@@ -484,8 +488,8 @@ a small **⋮** menu in its bottom-right corner, so a media server with four por
 others. They are never needed for the main link, only as alternates.
 
 The view never changes a machine. It is built from cached scan results; **Reload** reads them again, and **Check
-container updates** refreshes the underlying scan. Standalone containers are included for the catalogue, but never
-enter the update/pull path.
+container updates** refreshes the underlying scan. Standalone containers are included for the catalogue; they only
+enter the update/pull path when you allowed updates for that container.
 
 ### Where the links come from
 
@@ -842,3 +846,29 @@ Fleetdeck is free. If it saves you time, you can sponsor it on [GitHub Sponsors]
 ## License
 
 GNU General Public License v3.0. See [LICENSE](LICENSE).
+
+## Containers made without Compose
+
+There is no file to run again, so Fleetdeck rebuilds the container from what Docker says about it
+(`docker inspect`). For one container you allowed, **Update** does this on the machine, as root (or the rootless
+Docker user):
+
+1. Pulls the image. If the image didn't change, it stops there and nothing is touched.
+2. Stops the container and renames it `<name>.fleetdeck-old`; it is kept, not deleted.
+3. Creates a new container with the same name and settings from the new image, and joins its networks.
+4. Starts it and watches it: it must stay running (and become healthy, if it has a health check).
+5. If any step fails, the new one is removed and the old one is renamed back and started. Only when the new one
+   works is the old one deleted. Volumes are never deleted.
+
+Settings Fleetdeck copies: environment, command and entrypoint when you changed them, ports, bind mounts and
+volumes (including anonymous ones, by name), networks with static IPs and aliases, restart policy, user, labels,
+health check, capabilities, devices, GPUs, memory and CPU limits, and the other common `docker run` options.
+Environment variables go through a private file, never on a command line.
+
+Fleetdeck **refuses before changing anything**, and says why, when a container:
+
+* is not running, or was made from an image ID instead of a name;
+* belongs to Compose, a Docker stack/swarm, Portainer, Unraid or Arcane (update it there);
+* uses a setting that can't be copied exactly (for example `--volumes-from` or legacy links).
+
+It also never updates its own container. Allowing updates is off for every container until you choose it.
