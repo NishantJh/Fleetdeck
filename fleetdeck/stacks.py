@@ -693,7 +693,8 @@ def docker_as_owner(script: str, user: str = "") -> str:
 
 
 # Prints "up<US>root" when root's Docker answers, "up<US>name" for each user whose rootless Docker answers, and
-# "down<US>name" for a user who has rootless Docker set up (a systemd unit) that isn't running.
+# "down<US>name" for a user who has rootless Docker set up (a systemd unit) that doesn't answer (also when
+# a crashed daemon left its socket file behind).
 DOCKER_OWNERS_SCRIPT = r"""
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 US=$(printf '\037')
@@ -709,7 +710,7 @@ done
 getent passwd | while IFS=: read -r u _ uid _ _ home _; do
   [ "$uid" -ge 1000 ] 2>/dev/null || continue
   [ -f "$home/.config/systemd/user/docker.service" ] || continue
-  [ -S "/run/user/$uid/docker.sock" ] || printf 'down%s%s\n' "$US" "$u"
+  DOCKER_HOST="unix:///run/user/$uid/docker.sock" docker info >/dev/null 2>&1 || printf 'down%s%s\n' "$US" "$u"
 done
 exit 0
 """
