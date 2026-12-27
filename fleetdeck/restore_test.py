@@ -20,7 +20,8 @@ from pydantic import BaseModel
 
 GIB = 1024**3
 FREE_AFTER = 0.10  # share of the storage that must still be free after the copy is restored
-RAM_HEADROOM = 2 * GIB  # free memory wanted on the node on top of the guest's own RAM
+RAM_HEADROOM = 2 * GIB  # memory the node must still have spare on top of what the copy needs
+LXC_COPY_RAM_MB = 1024  # a container copy gets at most this much RAM and no swap, so a test can never grow past it
 NO_PRIVS = (
     "Proxmox would not let Fleetdeck read the backup's config: the API token needs VM.Backup and "
     "Datastore.AllocateSpace. Open Setup and press Connect on this machine again to update its permissions"
@@ -115,6 +116,7 @@ class SafeConfig:
     privileged: bool = False
     has_agent: bool = False
     memory_mb: int = 512
+    memory_capped_from_mb: int | None = None
 
 
 def parse_config(text: str) -> dict[str, str]:
@@ -170,6 +172,12 @@ def build_safe_config(kind: str, conf: dict[str, str]) -> SafeConfig:
         else:
             dropped.append(Dropped(key=key, reason=_drop_reason(key)))
     memory = int(kept["memory"]) if kept.get("memory", "").isdigit() else 512
+    capped_from = None
+    if kind == "lxc":
+        # A container's RAM is a limit it may grow to, so the copy is held to a small one, with no swap.
+        if memory > LXC_COPY_RAM_MB:
+            capped_from, memory = memory, LXC_COPY_RAM_MB
+        kept["memory"], kept["swap"] = str(memory), "0"
     return SafeConfig(
         kept=kept,
         dropped=dropped,
@@ -177,6 +185,7 @@ def build_safe_config(kind: str, conf: dict[str, str]) -> SafeConfig:
         privileged=kind == "lxc" and kept.get("unprivileged") != "1",
         has_agent=str(kept.get("agent", "0")).startswith(("1", "enabled=1")),
         memory_mb=memory,
+        memory_capped_from_mb=capped_from,
     )
 
 
@@ -225,6 +234,7 @@ def build_preview(
     storages_error: str | None,
     free_memory: int | None,
     has_ssh: bool,
+    memory_is_estimate: bool = False,
     requested_storage: str | None = None,
 ) -> RestorePreview:
     blockers: list[str] = []
@@ -246,6 +256,12 @@ def build_preview(
         blockers.append("privileged containers share more with the host, so they are not tested in this version")
     if backup is not None and not config_error and not safe.disks:
         blockers.append("the backup's config has no disk the test could restore")
+    if safe.memory_capped_from_mb:
+        notes.append(
+            f"the copy gets {safe.memory_mb} MB of RAM and no swap, not the live guest's "
+            f"{safe.memory_capped_from_mb} MB, "
+            "so the test cannot take more memory from the node"
+        )
     unsized = [d.key for d in safe.disks if d.size_bytes is None]
     if unsized:
         blockers.append(f"could not read the size of {', '.join(unsized)}")
@@ -269,12 +285,18 @@ def build_preview(
                     blockers.append(f"no storage on this node can hold a {'container' if kind == 'lxc' else 'VM'} disk")
                 elif not pick.fits:
                     blockers.append(f"not enough space on {pick.name}: {pick.reason}")
+        needed = memory_bytes
         if free_memory is None:
-            blockers.append("could not read the node's free memory")
-        elif free_memory < memory_bytes + RAM_HEADROOM:
+            blockers.append("could not read the node's memory")
+        elif free_memory < needed + RAM_HEADROOM:
             blockers.append(
-                f"not enough memory on the node: the copy needs {_gb(memory_bytes)} plus {_gb(RAM_HEADROOM)} free, "
-                f"{_gb(free_memory)} is free"
+                f"not enough memory (RAM, not disk space) on the node: the copy needs {_gb(needed)} of RAM "
+                f"plus {_gb(RAM_HEADROOM)} spare, and the node has {_gb(free_memory)} "
+                + (
+                    "free (this Proxmox version does not report how much is available)"
+                    if memory_is_estimate
+                    else "available"
+                )
             )
     dropped_keys = [d.key for d in safe.dropped]
     if any(k.startswith("net") for k in dropped_keys):
@@ -352,6 +374,7 @@ class ProxmoxRestorePreview:
             except httpx.HTTPError as e:
                 config_error = f"could not read the backup's config: {e}"
         storages_raw = storages_error = free_memory = None
+        memory_is_estimate = False
         if backup is not None and config_error is None:
             content = "rootdir" if self.kind == "lxc" else "images"
             try:
@@ -361,8 +384,13 @@ class ProxmoxRestorePreview:
             except httpx.HTTPError as e:
                 storages_error = str(e)
             try:
-                free_memory = int((await self._data(f"/nodes/{quote(self.node, safe='')}/status"))["memory"]["free"])
-            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                mem = (await self._data(f"/nodes/{quote(self.node, safe='')}/status"))["memory"]
+                # "available" counts memory the kernel can give back (page cache). Older Proxmox only has "free".
+                if mem.get("available") is not None:
+                    free_memory = int(mem["available"])
+                else:
+                    free_memory, memory_is_estimate = int(mem["free"]), True
+            except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
                 free_memory = None
         return build_preview(
             name=self.name,
@@ -375,5 +403,6 @@ class ProxmoxRestorePreview:
             storages_error=storages_error,
             free_memory=free_memory,
             has_ssh=self.has_ssh,
+            memory_is_estimate=memory_is_estimate,
             requested_storage=storage,
         )
