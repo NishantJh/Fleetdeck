@@ -76,7 +76,7 @@ def test_parse_config_stops_at_snapshots_and_skips_comments():
 def test_lxc_safe_config_keeps_only_the_safe_list_and_never_shows_values():
     safe = build_safe_config("lxc", parse_config(LXC))
     assert safe.kept == {
-        "arch": "amd64", "cores": "2", "memory": "1024", "ostype": "debian", "swap": "512", "unprivileged": "1",
+        "arch": "amd64", "cores": "2", "memory": "1024", "ostype": "debian", "swap": "0", "unprivileged": "1",
     }  # fmt: skip
     assert [(d.key, d.storage, d.size_bytes) for d in safe.disks] == [
         ("mp1", "local-lvm", 30 * GIB),
@@ -122,12 +122,15 @@ def test_unknown_storage_is_a_blocker():
     assert not p.can_run and "can't hold" in p.blockers[0]
 
 
-def test_container_memory_is_a_limit_so_it_is_counted_for_at_most_one_gb():
+def test_container_copy_is_held_to_one_gb_and_no_swap():
     big = LXC.replace("memory: 1024", "memory: 8192")
-    assert not preview(free_memory=2 * GIB).can_run
-    assert preview(free_memory=3 * GIB).can_run
-    assert preview(config=big, free_memory=3 * GIB).can_run
+    p = preview(config=big, free_memory=3 * GIB)
+    assert p.can_run and p.memory_bytes == GIB
+    assert p.kept["memory"] == "1024" and p.kept["swap"] == "0"
+    assert any("8192 MB" in n for n in p.notes)
     assert not preview(config=big, free_memory=3 * GIB - 1).can_run
+    small = preview(free_memory=3 * GIB)
+    assert not any("no swap" in n for n in small.notes)
 
 
 def test_vm_needs_its_whole_ram_plus_two_gb():

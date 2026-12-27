@@ -21,7 +21,7 @@ from pydantic import BaseModel
 GIB = 1024**3
 FREE_AFTER = 0.10  # share of the storage that must still be free after the copy is restored
 RAM_HEADROOM = 2 * GIB  # memory the node must still have spare on top of what the copy needs
-LXC_RAM_NEEDED = 1 * GIB  # most a container copy is counted for: its RAM is a limit, not a reservation
+LXC_COPY_RAM_MB = 1024  # a container copy gets at most this much RAM and no swap, so a test can never grow past it
 NO_PRIVS = (
     "Proxmox would not let Fleetdeck read the backup's config: the API token needs VM.Backup and "
     "Datastore.AllocateSpace. Open Setup and press Connect on this machine again to update its permissions"
@@ -116,6 +116,7 @@ class SafeConfig:
     privileged: bool = False
     has_agent: bool = False
     memory_mb: int = 512
+    memory_capped_from_mb: int | None = None
 
 
 def parse_config(text: str) -> dict[str, str]:
@@ -171,6 +172,12 @@ def build_safe_config(kind: str, conf: dict[str, str]) -> SafeConfig:
         else:
             dropped.append(Dropped(key=key, reason=_drop_reason(key)))
     memory = int(kept["memory"]) if kept.get("memory", "").isdigit() else 512
+    capped_from = None
+    if kind == "lxc":
+        # A container's RAM is a limit it may grow to, so the copy is held to a small one, with no swap.
+        if memory > LXC_COPY_RAM_MB:
+            capped_from, memory = memory, LXC_COPY_RAM_MB
+        kept["memory"], kept["swap"] = str(memory), "0"
     return SafeConfig(
         kept=kept,
         dropped=dropped,
@@ -178,6 +185,7 @@ def build_safe_config(kind: str, conf: dict[str, str]) -> SafeConfig:
         privileged=kind == "lxc" and kept.get("unprivileged") != "1",
         has_agent=str(kept.get("agent", "0")).startswith(("1", "enabled=1")),
         memory_mb=memory,
+        memory_capped_from_mb=capped_from,
     )
 
 
@@ -214,12 +222,6 @@ def _gb(n: int) -> str:
     return f"{n / GIB:.1f} GB"
 
 
-def memory_needed(kind: str, guest_bytes: int) -> int:
-    """RAM the copy is counted for. A VM takes its whole RAM. A container's RAM is only a limit it may grow
-    to, so it is counted for at most LXC_RAM_NEEDED; the spare headroom on top covers the rest."""
-    return min(guest_bytes, LXC_RAM_NEEDED) if kind == "lxc" else guest_bytes
-
-
 def build_preview(
     *,
     name: str,
@@ -254,6 +256,12 @@ def build_preview(
         blockers.append("privileged containers share more with the host, so they are not tested in this version")
     if backup is not None and not config_error and not safe.disks:
         blockers.append("the backup's config has no disk the test could restore")
+    if safe.memory_capped_from_mb:
+        notes.append(
+            f"the copy gets {safe.memory_mb} MB of RAM and no swap, not the live guest's "
+            f"{safe.memory_capped_from_mb} MB, "
+            "so the test cannot take more memory from the node"
+        )
     unsized = [d.key for d in safe.disks if d.size_bytes is None]
     if unsized:
         blockers.append(f"could not read the size of {', '.join(unsized)}")
@@ -277,7 +285,7 @@ def build_preview(
                     blockers.append(f"no storage on this node can hold a {'container' if kind == 'lxc' else 'VM'} disk")
                 elif not pick.fits:
                     blockers.append(f"not enough space on {pick.name}: {pick.reason}")
-        needed = memory_needed(kind, memory_bytes)
+        needed = memory_bytes
         if free_memory is None:
             blockers.append("could not read the node's memory")
         elif free_memory < needed + RAM_HEADROOM:
