@@ -18,6 +18,7 @@ from .inventory import Inventory
 from .models import (
     CheckResult,
     DockerSettings,
+    ExecResult,
     Job,
     JobAction,
     Stack,
@@ -29,9 +30,12 @@ from .models import (
 from .registry import RegistryClient, Verdict
 from .snapshots import Snapshots, prune, snapshot_name, unsupported
 from .stacks import (
+    DOCKER_OWNERS_SCRIPT,
     SCAN_SCRIPT,
     _own_id,
     docker_as_owner,
+    linger_hint,
+    parse_docker_owners,
     parse_pull_failures,
     parse_scan,
     pull_images_script,
@@ -761,10 +765,62 @@ class JobManager:
             raise RuntimeError(f"{what} exited with code {rc}")
         return "".join(out)
 
+    async def _scan_docker(self, target_id: str, executor) -> StacksResult:
+        """Scan every Docker daemon this machine has: the system one (root) and any user's rootless one, or just
+        the one chosen in the machine's Docker settings. Each stack is tagged with whose Docker runs it, so an
+        update goes to the right daemon. When a rootless Docker is set up but stopped, say how to start it."""
+        chosen = self.get_docker_settings(target_id).docker_user
+        down: list[str] = []
+        if chosen:
+            owners = [chosen]
+        else:
+            try:
+                owners, down = parse_docker_owners((await executor.run(DOCKER_OWNERS_SCRIPT, timeout=60)).stdout)
+            except Exception:  # noqa: BLE001 - fall back to the automatic single scan
+                owners = []
+            owners = owners or [""]
+        results: list[StacksResult] = []
+        for owner in owners:
+            found = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT, owner)), _own_id())
+            for stack in found.stacks:
+                stack.docker_user = owner
+            for loose in found.standalone:
+                loose.docker_user = owner
+            results.append(found)
+        merged = results[0]
+        for extra in results[1:]:
+            have = {st.name for st in merged.stacks}
+            merged.stacks = sorted(
+                merged.stacks + [st for st in extra.stacks if st.name not in have], key=lambda st: st.name
+            )
+            merged.standalone = merged.standalone + extra.standalone
+            merged.routes = merged.routes + extra.routes
+        if len(results) > 1 and not merged.error:
+            merged.error = next((r.error for r in results[1:] if r.error), None)
+        if down and merged.docker != "yes":
+            merged.error = " ".join(linger_hint(u) for u in down)
+        elif down:
+            merged.error = merged.error or " ".join(linger_hint(u) for u in down)
+        return merged
+
+    async def _pull_images(self, executor, stacks: list[Stack], on_line):
+        """Pull the images of stacks, one Docker daemon at a time. Returns the combined result."""
+        outs, rc, err = [], 0, ""
+        for owner in dict.fromkeys(s.docker_user for s in stacks):
+            res = await executor.run(
+                docker_as_owner(pull_script([s for s in stacks if s.docker_user == owner]), owner),
+                on_line,
+                timeout=PULL_TIMEOUT,
+            )
+            outs.append(res.stdout)
+            if res.rc != 0 and rc == 0:
+                rc, err = res.rc, res.stderr
+        return ExecResult(rc=rc, stdout="\n".join(outs), stderr=err)
+
     async def _stacks_check(self, job: Job, executor, on_line) -> None:
         """Find the Compose stacks, pull their images (nothing restarts), and see which are behind."""
         job.log.append("== Looking for Docker Compose stacks")
-        found = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
+        found = await self._scan_docker(job.target_id, executor)
         if found.docker != "yes" or not (found.stacks or found.standalone):
             self._set_stacks(job.target_id, found)
             if found.docker == "down":
@@ -812,16 +868,24 @@ class JobManager:
                     if not line.startswith("__PULLFAIL__"):
                         on_line(stream, line)
 
-            for script in (pull_script(pull) if pull else "", pull_images_script(pull_images) if pull_images else ""):
-                if not script:
-                    continue
-                res = await executor.run(docker_as_owner(script), shown, timeout=PULL_TIMEOUT)
+            if pull:
+                res = await self._pull_images(executor, pull, shown)
                 if res.rc != 0:
                     raise RuntimeError(
                         f"pulling images exited with code {res.rc}: {(res.stderr or res.stdout).strip()[-300:]}"
                     )
                 failures |= parse_pull_failures(res.stdout)
-            result = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
+            for owner in dict.fromkeys(x.docker_user for x in loose if x.image in pull_images):
+                images = sorted({x.image for x in loose if x.image in pull_images and x.docker_user == owner})
+                res = await executor.run(
+                    docker_as_owner(pull_images_script(images), owner), shown, timeout=PULL_TIMEOUT
+                )
+                if res.rc != 0:
+                    raise RuntimeError(
+                        f"pulling images exited with code {res.rc}: {(res.stderr or res.stdout).strip()[-300:]}"
+                    )
+                failures |= parse_pull_failures(res.stdout)
+            result = await self._scan_docker(job.target_id, executor)
         else:
             job.log.append(
                 f"== Found {len(found.stacks)} stack(s) and {len(found.standalone)} other container(s); "
@@ -901,7 +965,16 @@ class JobManager:
         name = recreate.container_of(job.stack or "")
         script = ""
         if job.remote is None:  # not a resume: the script is built from what Docker says about it now
-            res = await executor.run(docker_as_owner(recreate.inspect_script(name)))
+            known = next(
+                (
+                    x
+                    for x in (self.stacks.get(job.target_id) or StacksResult(checked_at=_now())).standalone
+                    if x.container_name == name
+                ),
+                None,
+            )
+            owner = known.docker_user if known else ""
+            res = await executor.run(docker_as_owner(recreate.inspect_script(name), owner))
             if res.rc != 0:
                 raise RuntimeError(
                     f"{name}: Docker could not describe this container ({(res.stderr or '').strip()[-200:]})"
@@ -910,12 +983,12 @@ class JobManager:
                 plan = recreate.plan(*recreate.parse_inspect(res.stdout))
             except recreate.Unsupported as e:
                 raise RuntimeError(f"{name}: not updated, nothing was changed: {e}") from None
-            script = docker_as_owner(recreate.update_script(plan, job.prune))
+            script = docker_as_owner(recreate.update_script(plan, job.prune), owner)
             job.log.append(f"== Updating container {name} ({plan.image})")
         await self._upgrade(job, executor, on_line, script, "container update")
         job.log.append("== Container updated; checking it")
         try:
-            result = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
+            result = await self._scan_docker(job.target_id, executor)
         except Exception as e:  # noqa: BLE001 - the update itself worked
             job.log.append(f"! re-check failed: {e}")
             return
@@ -946,12 +1019,12 @@ class JobManager:
         script = ""
         if job.remote is None:  # not a resume: the script is built from the last check
             stack = _ensure_stack_updatable(None, self.stacks.get(job.target_id), job.stack)
-            script = docker_as_owner(update_script(stack, job.prune))
+            script = docker_as_owner(update_script(stack, job.prune), stack.docker_user)
             job.log.append(f"== Updating Docker stack {stack.name}")
         await self._upgrade(job, executor, cleaned, script, "stack update")
         job.log.append("== Stack updated; checking it")
         try:
-            result = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
+            result = await self._scan_docker(job.target_id, executor)
         except Exception as e:  # noqa: BLE001 - the update itself worked
             job.log.append(f"! re-check failed: {e}")
             return

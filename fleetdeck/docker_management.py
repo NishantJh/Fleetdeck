@@ -47,6 +47,7 @@ class DockerManagementRequest(BaseModel):
     environment_id: int | None = Field(None, ge=1)
     manager_name: str = Field("External manager", min_length=1, max_length=80)
     manager_url: str | None = Field(None, max_length=2048)
+    docker_user: str | None = Field(None, pattern=r"^([a-z_][a-z0-9_-]{0,31})?$")  # None: keep the saved one
 
 
 def update_dockhand_mapping(raw: dict, current: AppConfig, req: DockerManagementRequest) -> dict:

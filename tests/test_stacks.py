@@ -670,3 +670,50 @@ def test_docker_as_owner_runs_the_script_as_is_without_docker_or_rootless(tmp_pa
     assert "echo hello" in wrapped and "/run/user/*/docker.sock" in wrapped
     res = subprocess.run(["sh", "-c", wrapped], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
     assert res.stdout.strip() == "hello  x" and res.returncode == 7
+
+
+def test_docker_as_owner_for_a_named_user_and_root():
+    from fleetdeck.stacks import SCAN_SCRIPT, docker_as_owner
+
+    assert docker_as_owner("echo x", "root") == "echo x"
+    scan = docker_as_owner(SCAN_SCRIPT, "bob")
+    assert "FD_USER=bob" in scan and "/run/user/$FD_UID/docker.sock" in scan
+    assert "__DOCKER__=down" in scan and "loginctl enable-linger" in scan  # a scan reports it, with the fix
+    update = docker_as_owner("echo x", "bob")
+    assert "exit 5" in update and "__DOCKER__=down" not in update.split("FD_SCRIPT_END")[-1]
+
+
+def test_parse_docker_owners():
+    from fleetdeck.stacks import parse_docker_owners
+
+    out = f"up{US}root\nup{US}bob\nup{US}bob\ndown{US}carol\nup{US}Bad Name\njunk\n"
+    assert parse_docker_owners(out) == (["", "bob"], ["carol"])
+
+
+async def test_scan_merges_system_and_rootless_docker_and_updates_the_right_one():
+    import fleetdeck.jobs as jobs_mod
+    from fleetdeck.jobs import JobManager
+    from fleetdeck.models import ExecResult
+    from fleetdeck.stacks import DOCKER_OWNERS_SCRIPT
+
+    def scan(project):
+        row = ["__C__", project, "web", "/srv", "/srv/c.yml", "img", "sha256:aa", "running", "a" * 64]
+        return "__DOCKER__=yes\n__COMPOSE__=v2\n" + US.join(row) + "\n"
+
+    class Ex:
+        scripts: list[str] = []
+
+        async def run(self, script, on_line=None, timeout=0):
+            self.scripts.append(script)
+            if script == DOCKER_OWNERS_SCRIPT:
+                return ExecResult(rc=0, stdout=f"up{US}root\nup{US}bob\n")
+            if "FD_USER=bob" in script:
+                return ExecResult(rc=0, stdout=scan("mine"))
+            return ExecResult(rc=0, stdout=scan("sys"))
+
+    jm = JobManager.__new__(JobManager)
+    jm.docker_settings = {}
+    jm.dockhand_targets = {}
+    found = await JobManager._scan_docker(jm, "t", Ex())
+    assert {(s.name, s.docker_user) for s in found.stacks} == {("sys", ""), ("mine", "bob")}
+    assert jobs_mod.docker_as_owner("echo", found.stacks[0].docker_user) != "echo"
