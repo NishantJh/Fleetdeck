@@ -9,6 +9,7 @@ import uuid
 import zlib
 from datetime import UTC, datetime, timedelta
 
+from .. import recreate
 from ..host_backups import NOT_SET_UP
 from ..models import BackupInfo, ExecResult, Target
 from ..restore_test import BackupRef, RestorePreview, build_preview
@@ -102,6 +103,8 @@ class DemoExecutor:
         self.reboot_pending = any("kernel" in line for line in lines)
         # Demo Docker: stack name -> (services, behind). None: Docker is not installed here.
         self.stacks: dict[str, tuple[list[str], bool]] | None = None
+        # The demo container made without Compose that has a newer image, until it is "updated".
+        self.glances_behind = True
 
     def _scan(self) -> str:
         if self.stacks is None:
@@ -127,7 +130,10 @@ class DemoExecutor:
         # A standalone UI and a support container, so the catalogue's filtering is visible in demo mode.
         for name, image, ui in (("glances", "glances:latest", True), ("postgres", "postgres:16", False)):
             cid = uuid.uuid4().hex * 2
-            row = ["__C__", "", "", "", "", image, "sha256:" + "3a" * 32, "running", cid, "bridge", f"/{name}"]
+            behind = name == "glances" and self.glances_behind
+            images[image] = ("sha256:" + "1d" * 32, "sha256:" + "3a" * 32)
+            row = ["__C__", "", "", "", "", image, "sha256:" + ("0d" if behind else "3a") * 32, "running", cid]
+            row += ["bridge", f"/{name}"]
             out.append(US.join(row))
             out.append(US.join(["__P__", cid, json.dumps({"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": str(port)}]})]))
             if ui:
@@ -145,9 +151,29 @@ class DemoExecutor:
 
     async def _docker(self, script: str, on_line) -> ExecResult:
         """The Docker check, pull and update scripts (see stacks.py), as a pretend run."""
-        if script == SCAN_SCRIPT:
+        if SCAN_SCRIPT in script:
             return ExecResult(rc=0, stdout=self._scan())
         stacks = self.stacks or {}
+        if recreate.IMAGE_MARK in script:  # reading a container made without Compose
+            name = script.split("inspect --type container ", 1)[1].split(" ", 1)[0].strip("'")
+            container = {
+                "Id": uuid.uuid4().hex * 2,
+                "Name": f"/{name}",
+                "Image": "sha256:" + "0d" * 32,
+                "State": {"Running": True},
+                "Config": {"Image": f"{name}:latest", "Hostname": "demo", "Env": ["TZ=UTC"], "Labels": {}},
+                "HostConfig": {"NetworkMode": "default", "RestartPolicy": {"Name": "unless-stopped"}},
+                "Mounts": [{"Type": "volume", "Name": f"{name}-data", "Destination": "/data", "RW": True}],
+                "NetworkSettings": {"Networks": {"bridge": {}}},
+            }
+            return ExecResult(rc=0, stdout=f'{json.dumps([container])}\n{recreate.IMAGE_MARK}\n[{{"Config": {{}}}}]\n')
+        if "docker create --name" in script:  # the swap itself
+            for line in ("== Pulling glances:latest", "== Stopping glances", "== Creating the new container"):
+                if on_line:
+                    on_line("stdout", line)
+                await asyncio.sleep(0.5)
+            self.glances_behind = False
+            return ExecResult(rc=0)
         if " up -d " in script:
             name = script.split(" -p ", 1)[1].split(" ", 1)[0]
             for line in (f"== Pulling {name}", f"Image {name} Pulled", f"== Restarting what changed in {name}"):
@@ -192,7 +218,9 @@ class DemoExecutor:
             head += f"__CSAPP__={self.app}\n"
         if script == BOOT_ID_SCRIPT:
             return ExecResult(rc=0, stdout=f"__BOOT__={self.boot_id}\n")
-        if script == SCAN_SCRIPT or "docker compose version" in script:
+        if SCAN_SCRIPT in script or "docker compose version" in script or "docker create --name" in script:
+            return await self._docker(script, on_line)
+        if recreate.IMAGE_MARK in script:
             return await self._docker(script, on_line)
         if script == REBOOT_NOW_SCRIPT:
             self.boot_id, self.reboot_pending = uuid.uuid4().hex, False

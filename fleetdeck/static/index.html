@@ -134,6 +134,12 @@
         </select>
       </label>
       <p id="docker-mode-help" class="muted">Fleetdeck compares each image with its registry. Choosing a provider does not start a check or install updates.</p>
+      <div id="docker-user-fields">
+        <label class="dlg-field">Docker user (optional)
+          <input id="docker-user" maxlength="32" placeholder="Automatic" autocomplete="off" spellcheck="false" pattern="[a-z_][a-z0-9_\-]*">
+        </label>
+        <p class="muted">Blank: Fleetdeck finds Docker by itself, including each user's rootless Docker. Type a user name to use only that user's rootless Docker, or <b>root</b> for only the system Docker.</p>
+      </div>
       <div id="docker-external-fields" hidden>
         <label class="dlg-field">Manager name <input id="docker-manager-name" maxlength="80" placeholder="External manager"></label>
         <label class="dlg-field">Manager URL (optional) <input id="docker-manager-url" type="url" maxlength="2048" placeholder="https://manager.example"></label>
@@ -269,7 +275,7 @@
   <script src="/static/containers.js?v=35"></script>
   <script src="/static/restore-test.js?v=1"></script>
   <script src="/static/services.js?v=20"></script>
-  <script src="/static/app.js?v=76"></script>
+  <script src="/static/app.js?v=77"></script>
   <script src="/static/console.js?v=3"></script>
 </body>
 </html>

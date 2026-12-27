@@ -10,7 +10,9 @@
 
 <p align="center">
   <a href="https://github.com/NishantJh/Fleetdeck/pkgs/container/fleetdeck"><img src="https://img.shields.io/badge/ghcr.io-fleetdeck-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Container image: ghcr.io/nishantjh/fleetdeck" height="36"></a>
-  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64-6DB33F?style=for-the-badge&logo=linux&logoColor=white" alt="Platforms: linux/amd64 and linux/arm64" height="36">
+  <img src="https://img.shields.io/badge/image-linux%2Famd64%20%7C%20linux%2Farm64-6DB33F?style=for-the-badge&logo=docker&logoColor=white" alt="Image platforms: linux/amd64 and linux/arm64" height="36">
+  <img src="https://img.shields.io/badge/manages-Proxmox%20%7C%20Incus%20%7C%20Debian%20%7C%20Ubuntu%20%7C%20Raspberry%20Pi-E57000?style=for-the-badge&logo=proxmox&logoColor=white" alt="Manages Proxmox, Incus, Debian, Ubuntu and Raspberry Pi machines" height="36">
+  <img src="https://img.shields.io/badge/updates-apt%20%7C%20dnf%20%7C%20yum%20%7C%20apk%20%7C%20pacman-555?style=for-the-badge&logo=linux&logoColor=white" alt="Package managers: apt, dnf, yum, apk, pacman" height="36">
   <a href="https://github.com/sponsors/NishantJh"><img src="https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub Sponsors" height="36"></a>
 </p>
 
@@ -32,7 +34,7 @@ get notified when something needs attention, and open every service's own UI fro
 
 * Checks and updates Proxmox VE (hosts, LXCs and VMs), Incus, and plain Linux machines such as a Raspberry Pi or VPS.
 * Shows pending packages and reboots, updates on demand, and streams each job's output to the Activity panel.
-* Takes snapshots before upgrades and updates Docker Compose stacks.
+* Takes snapshots before upgrades and updates Docker Compose stacks, including rootless Docker (each user's own daemon is found automatically, or pick a "Docker user" per machine). Containers made without Compose can be updated too, per container and with an automatic way back if the new one fails.
 * A services catalogue that links to each app's UI through Caddy, Traefik or nginx-proxy labels, a Caddyfile, or a published port, grouped by category you can change per card. Optional, opt-in availability probes show each card's uptime history.
 * Checks on a schedule and sends notifications through ntfy, Gotify, Discord, Telegram or a JSON webhook.
 * Shows when each machine was last backed up, and can back up the settings of a host.

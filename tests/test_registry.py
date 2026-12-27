@@ -8,7 +8,7 @@ from fleetdeck.inventory import Inventory
 from fleetdeck.jobs import JobManager
 from fleetdeck.models import ExecResult, Target
 from fleetdeck.registry import ACCEPT, RegistryClient, Verdict, parse_ref
-from fleetdeck.stacks import SCAN_SCRIPT, US
+from fleetdeck.stacks import DOCKER_OWNERS_SCRIPT, SCAN_SCRIPT, US
 
 D1, D2 = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 
@@ -169,13 +169,15 @@ class Executor:
         self.images, self.scripts = images, []
 
     async def run(self, script, on_line=None, timeout=0):
-        if script == SCAN_SCRIPT:
+        if SCAN_SCRIPT in script:
             out = ["__DOCKER__=yes", "__COMPOSE__=v2"]
             for i, (image, digests) in enumerate(self.images.items()):
                 row = ["__C__", f"stack{i}", "svc", "/srv", "/srv/c.yml", image, "sha256:cc", "running", "c" * 64]
                 out += [US.join(row), US.join(["__I__", image, "sha256:cc", "sha256:cc"])]
                 out.append(US.join(["__R__", image, ",".join(digests)]))
             return ExecResult(rc=0, stdout="\n".join(out) + "\n")
+        if script == DOCKER_OWNERS_SCRIPT:
+            return ExecResult(rc=0)
         self.scripts.append(script)
         return ExecResult(rc=0)
 

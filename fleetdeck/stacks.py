@@ -617,6 +617,127 @@ def parse_scan(res: ExecResult, own_id: str | None = None) -> StacksResult:
     )
 
 
+_WRAP_HEAD = r"""
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+FD_F=$(mktemp) || exit 1
+cat > "$FD_F" <<'FD_SCRIPT_END'
+"""
+
+_WRAP_TAIL_AUTO = r"""
+FD_SCRIPT_END
+chmod 644 "$FD_F"
+FD_SOCK=""
+# Root has no working Docker here: look for a rootless Docker (a user's own daemon) and run as that user.
+if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
+  for s in /run/user/*/docker.sock; do
+    [ -S "$s" ] || continue
+    uid=${s#/run/user/}; uid=${uid%%/*}
+    u=$(getent passwd "$uid" | cut -d: -f1)
+    [ -n "$u" ] || continue
+    DOCKER_HOST="unix://$s" docker info >/dev/null 2>&1 || continue
+    FD_SOCK=$s; FD_UID=$uid; FD_USER=$u; break
+  done
+fi
+if [ -n "$FD_SOCK" ]; then
+  echo "Docker here is rootless (user $FD_USER); running as that user." >&2
+  su -s /bin/sh "$FD_USER" -c "XDG_RUNTIME_DIR=/run/user/$FD_UID DOCKER_HOST=unix://$FD_SOCK sh $FD_F"
+else
+  sh "$FD_F"
+fi
+rc=$?
+rm -f "$FD_F"
+exit $rc
+"""
+
+# {user} is a validated user name (see DockerSettings.docker_user), {fail} what to do when their Docker is down.
+_WRAP_TAIL_USER = r"""
+FD_SCRIPT_END
+chmod 644 "$FD_F"
+FD_USER={user}
+FD_UID=$(id -u "$FD_USER" 2>/dev/null)
+FD_SOCK=/run/user/$FD_UID/docker.sock
+if [ -z "$FD_UID" ] || ! DOCKER_HOST="unix://$FD_SOCK" docker info >/dev/null 2>&1; then
+  rm -f "$FD_F"
+  {fail}
+fi
+su -s /bin/sh "$FD_USER" -c "XDG_RUNTIME_DIR=/run/user/$FD_UID DOCKER_HOST=unix://$FD_SOCK sh $FD_F"
+rc=$?
+rm -f "$FD_F"
+exit $rc
+"""
+
+_DOWN_HINT = (
+    "Rootless Docker of user $FD_USER is not running. It stops when that user logs out unless lingering is on: "
+    "run 'loginctl enable-linger $FD_USER' on the machine, then 'systemctl --user start docker' as that user."
+)
+
+
+def docker_as_owner(script: str, user: str = "") -> str:
+    """Wraps a Docker script so it runs against the right Docker daemon.
+
+    ``user`` "" (automatic): root, and when root can't reach Docker but a user runs rootless Docker, as that
+    user (their own daemon, ``docker login`` and files). Root is used whenever it works, so ordinary installs
+    behave exactly as before. ``user`` "root": the script is not wrapped. Any other name: only that user's
+    rootless Docker; when it is down, a scan reports "Docker did not answer" with the linger fix, and other
+    scripts fail with the same text before anything is touched."""
+    if user == "root":
+        return script
+    body = _WRAP_HEAD.lstrip("\n") + script.rstrip("\n") + "\n"
+    if not user:
+        return body + _WRAP_TAIL_AUTO.lstrip("\n")
+    if "__DOCKER__=" in script:  # a scan: report instead of failing
+        fail = f'echo "__DOCKER__=down"; echo "! {_DOWN_HINT}"; exit 0'
+    else:
+        fail = f'echo "{_DOWN_HINT}" >&2; exit 5'
+    return body + _WRAP_TAIL_USER.format(user=shlex.quote(user), fail=fail).lstrip("\n")
+
+
+# Prints "up<US>root" when root's Docker answers, "up<US>name" for each user whose rootless Docker answers, and
+# "down<US>name" for a user who has rootless Docker set up (a systemd unit) that doesn't answer (also when
+# a crashed daemon left its socket file behind).
+DOCKER_OWNERS_SCRIPT = r"""
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+US=$(printf '\037')
+command -v docker >/dev/null 2>&1 || exit 0
+if docker info >/dev/null 2>&1; then printf 'up%sroot\n' "$US"; fi
+for s in /run/user/*/docker.sock; do
+  [ -S "$s" ] || continue
+  uid=${s#/run/user/}; uid=${uid%%/*}
+  u=$(getent passwd "$uid" | cut -d: -f1)
+  [ -n "$u" ] || continue
+  if DOCKER_HOST="unix://$s" docker info >/dev/null 2>&1; then printf 'up%s%s\n' "$US" "$u"; fi
+done
+getent passwd | while IFS=: read -r u _ uid _ _ home _; do
+  [ "$uid" -ge 1000 ] 2>/dev/null || continue
+  [ -f "$home/.config/systemd/user/docker.service" ] || continue
+  DOCKER_HOST="unix:///run/user/$uid/docker.sock" docker info >/dev/null 2>&1 || printf 'down%s%s\n' "$US" "$u"
+done
+exit 0
+"""
+
+_USER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def parse_docker_owners(stdout: str) -> tuple[list[str], list[str]]:
+    """(owners that answer, users whose rootless Docker is set up but stopped). Root is the owner ""."""
+    up: list[str] = []
+    down: list[str] = []
+    for line in stdout.splitlines():
+        kind, _, name = line.partition(US)
+        if kind == "up" and (name == "root" or _USER.match(name)) and ("" if name == "root" else name) not in up:
+            up.append("" if name == "root" else name)
+        elif kind == "down" and _USER.match(name) and name not in down:
+            down.append(name)
+    return up, down
+
+
+def linger_hint(user: str) -> str:
+    return (
+        f"Rootless Docker of user {user} is not running. It stops when that user logs out unless lingering is on: "
+        f"run 'loginctl enable-linger {user}' on the machine, then 'systemctl --user start docker' as that user."
+    )
+
+
 def _compose_args(stack: Stack) -> str:
     args = ["-p", stack.name]
     if stack.working_dir:
@@ -659,6 +780,22 @@ def pull_script(stacks: list[Stack]) -> str:
             f'if [ $r -ne 0 ] && printf %s "$o" | grep -qiE "unknown flag|unrecognized"; then\n'
             f"  o=$( ( {pull} {names} ) 2>&1 ); r=$?; fi\n"
             f'if [ $r -ne 0 ]; then printf "__PULLFAIL__%s%s%s%s\\n" "$US" {shlex.quote(s.name)} "$US" '
+            f"\"$(printf %s \"$o\" | tail -n 3 | tr '\\n\\t' '  ')\"; fi\n"
+        )
+    out.append("exit 0\n")
+    return "".join(out)
+
+
+def pull_images_script(images: list[str]) -> str:
+    """Pulls these images (restarting nothing), for containers made without Compose. A failing image is reported
+    on a ``__PULLFAIL__`` line, keyed by the image reference, and does not stop the others."""
+    out = [_PRELUDE.split("if docker compose", 1)[0]]
+    for image in images:
+        q = shlex.quote(image)
+        out.append(
+            f"echo {shlex.quote('== Checking ' + image)}\n"
+            f"o=$(docker pull --quiet {q} 2>&1); r=$?\n"
+            f'if [ $r -ne 0 ]; then printf "__PULLFAIL__%s%s%s%s\\n" "$US" {q} "$US" '
             f"\"$(printf %s \"$o\" | tail -n 3 | tr '\\n\\t' '  ')\"; fi\n"
         )
     out.append("exit 0\n")

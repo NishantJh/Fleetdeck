@@ -348,6 +348,7 @@ def add_setup_routes(
                 "revision": digest,
                 "writable": paths.writable(),
                 "mode": "dockhand" if mapping else stored.manager or stored.mode,
+                "docker_user": stored.docker_user,
                 "url": dh.url if dh else "",
                 "token_configured": bool(dh and dh.token),
                 "poll_seconds": dh.poll_seconds if dh else 300,
@@ -385,7 +386,13 @@ def add_setup_routes(
                 if req.mode == "dockhand":
                     policy = external_settings("dockhand", validated.dockhand.url)
                 else:
-                    policy = DockerSettings(mode=req.mode, manager_name=req.manager_name, manager_url=req.manager_url)
+                    kept = app.state.jobs.docker_settings.get(req.target_id, DockerSettings()).docker_user
+                    policy = DockerSettings(
+                        mode=req.mode,
+                        manager_name=req.manager_name,
+                        manager_url=req.manager_url,
+                        docker_user=kept if req.docker_user is None else req.docker_user,
+                    )
             except ValidationError as e:
                 raise _error(e) from None
             try:
