@@ -32,6 +32,17 @@ function containerView(v) {
     if (stack.error && !stack.services?.length) rows.push({ name: stack.name, stack: stack.name, image: "",
       status: "failed", state: "Stack check unavailable", check_issue: "stack", checked_at: r.checked_at, source: "fleetdeck_native", nativeStack: stack });
   }
+  const allowed = new Set(dockerSettings(v).standalone_updates || []);
+  for (const service of r?.standalone || []) {
+    const running = ["running", "restarting"].includes(service.status);
+    const status = !running ? "excluded" : service.outdated ? "update" : service.registry === "unknown" ? "unknown" : "current";
+    rows.push({ container_id: `standalone:${service.container_name || service.name}`, name: service.container_name || service.name, stack: "",
+      image: service.image, state: service.status, status, checked_at: r.checked_at,
+      image_update: running && service.outdated ? true : status === "current" ? false : null,
+      reported_at: running && service.outdated ? r.checked_at : null, source: "fleetdeck_native", standalone: service,
+      standaloneAllowed: allowed.has(service.container_name), image_id: service.image_id, tag_id: service.tag_id,
+      coverage_reason: !running ? "Stopped container · not checked" : status === "unknown" ? service.registry_note : null });
+  }
   return { provider: "native", rows, checking: ["stacks", "stack-update"].includes(v.active_job?.action),
     stale: !!r?.error || (!v.target.updatable && !!r), error: r?.error, checkedAt: r?.checked_at, syncedAt: r?.checked_at,
     emptyStacks: r?.docker === "yes" && Array.isArray(r.stacks) && !r.stacks.length && !r.error && Number.isFinite(Date.parse(r.checked_at)) };
@@ -208,7 +219,7 @@ function containerCheckGuidance(v, s) {
   const poll = state.settings.dockhand_poll_seconds;
   const settings = `<section class="container-check-settings" aria-label="Current container check settings"><strong>Current options</strong><dl><div><dt>Container provider</dt><dd>${native ? `Fleetdeck native Docker${policy.mode === "monitor" || v.monitor_only ? " · Monitor only" : ""}` : "Dockhand"}</dd></div>${!native ? `<div><dt>Install container updates</dt><dd>${v.dockhand_updates_allowed ? "Enabled · confirmation required" : "Disabled"}</dd></div>` : ""}<div><dt>Manual container checks</dt><dd>${allowed ? "Enabled" : "Disabled"}</dd></div><div><dt>Fleetdeck scheduled container checks</dt><dd>${scheduled ? "On" : "Off"}</dd></div><div><dt>Fleetdeck check interval</dt><dd>${hasSchedule ? `Every ${esc(every(interval))}` : "Scheduling off"}</dd></div>${!native ? `<div><dt>Read saved Dockhand reports</dt><dd>${Number.isFinite(poll) ? `Every ${esc(every(poll))}` : "Not reported"}</dd></div>` : ""}</dl><p class="container-check-outcome">${esc(outcome)}</p><div class="container-option-actions"><button class="small" data-docker-settings="${esc(v.target.id)}">Docker management</button><a class="button small" href="/settings">Schedule settings</a></div></section>`;
   const operation = native
-    ? "Fleetdeck checks compare each image with its registry; an image is only downloaded when the registry can't answer. Update stack recreates affected running services after confirmation; stopped services stay stopped. Compose services only; standalone containers and newer-version-tag advisories are not provided by this checker."
+    ? "Fleetdeck checks compare each image with its registry; an image is only downloaded when the registry can't answer. Update stack recreates affected running services after confirmation; stopped services stay stopped. Containers made without Compose are updated only after you allow it for each one. Newer-version-tag advisories are not provided by this checker."
     : "Dockhand compares registry digests without downloading image layers. Container updates run in Dockhand. When Install container updates is enabled for this machine, Fleetdeck can request them after confirmation. Otherwise, open Dockhand to install them.";
   const schedule = !native && s.scheduledAt ? `<p class="container-schedule-report">Dockhand scheduled: ${esc(ago(s.scheduledAt))} · ${esc(({ success: s.scheduledErrors ? `Completed with ${s.scheduledErrors} ${plural(s.scheduledErrors, "error", "errors")}` : "Completed", failed: "Failed", running: "Running", warning: "Completed with warnings", queued: "Queued", skipped: "Skipped" })[s.scheduledStatus] || "Result unavailable")}${s.scheduledChecked != null ? ` · ${s.scheduledChecked} containers checked` : ""}.</p>` : "";
   const history = `<section class="container-help-notes"><strong>How to change them</strong><p>Use <strong>Docker management</strong> for this machine’s provider${native ? " and policy" : ", connection and fresh-check permission"}. Use <strong>Schedule settings</strong> for <code>schedule.check_docker: true</code> (include containers) or <code>false</code> (OS only), and <code>schedule.check_every</code> for the interval.</p><p>${operation} Refresh inventory and dashboard polling only read saved reports. The machine’s Update button handles OS updates.</p><strong>Check history</strong><p>${native ? "Native check" : "Last Fleetdeck request"}: ${s.checkedAt ? esc(ago(s.checkedAt)) : "never"}.</p>${schedule}<p class="muted">Synced = reports fetched. Last checked = each row’s result or labelled failed attempt. Unknown means no reliable result; local images have no registry comparison. Counts may overlap. ${state.settings.dockhand_results_persistent === false ? "State storage is unavailable; results last until restart." : "Confirmed results are saved across Fleetdeck restarts."}</p></section>`;
@@ -222,6 +233,19 @@ function containerName(row) {
   const shortId = id => esc(String(id).replace(/^sha256:/, "").slice(0, 12));
   const ids = row.nativeStack && row.image_id ? `<div class="cell-detail muted svc-ids" title="The container is made from the first image ID. The second is what the tag points at on this machine now. They can differ for an image that is current (multi-platform images) when Docker keeps a separate ID per platform.">container image ${shortId(row.image_id)} · tag ${row.tag_id ? shortId(row.tag_id) : "unknown"}</div>` : "";
   return `<div class="container-name-line">${dot}<span>${esc(row.name)}</span></div><div class="cell-detail muted">${esc(value)}</div>${ids}`;
+}
+
+function standaloneAction(v, row) {
+  const id = esc(v.target.id), name = esc(row.name), svc = row.standalone;
+  if (v.dockhand || !svc.container_name) return "";
+  const busy = v.monitor_only || !canUpgrade(v.target) || v.blocked || v.active_job;
+  const toggle = (on, label, tip) => `<button class="small ghost" data-standalone="${on ? "on" : "off"}" data-id="${id}" data-container="${name}" title="${esc(tip)}">${label}</button>`;
+  if (!row.standaloneAllowed) {
+    return toggle(true, "Allow updates", "Not made with Compose. When allowed, an update pulls the new image, keeps this container until the new one runs, makes a new one with the same settings, and goes back to the old one if the new one fails. Containers managed by Portainer, Unraid or similar are refused.");
+  }
+  const update = svc.outdated && ["running", "restarting"].includes(svc.status)
+    ? `<button class="small primary" data-container-update="${name}" data-id="${id}" ${busy ? "disabled" : ""} title="${esc(v.monitor_only ? MONITOR_TIP : v.blocked || "Pull the new image and recreate this container with the same settings")}">Update</button>` : "";
+  return update + toggle(false, "Updates on", "Fleetdeck may update this container. Click to turn off.");
 }
 
 function containerPanel(v) {
@@ -242,6 +266,7 @@ function containerPanel(v) {
   const seen = new Set();
   const action = row => {
     if (!native) return dockhandUpdateButton(v, row);
+    if (actions && row.standalone) return standaloneAction(v, row);
     if (!actions || !row.nativeStack || seen.has(row.stack)) return "";
     seen.add(row.stack);
     const stack = row.nativeStack;
@@ -260,7 +285,7 @@ function containerPanel(v) {
   const notices = [v.active_job?.action === "dockhand-update" ? '<p class="container-notice-line" role="status"><span class="spin"></span>Updating containers and syncing replacement identities…</p>' : "", s.checking ? '<p class="container-notice-line" role="status">Checking container images… Previous results remain last-known until completion.</p>' : "", s.error ? `<p class="container-notice-line bad" role="status">${esc(s.error)} Last-known results are shown where available.</p>` : "", s.checkError ? `<p class="container-notice-line bad" role="status">${esc(s.checkError)}</p>` : "", s.historyError ? `<p class="container-notice-line warn">${esc(s.historyError)} Confirmed manual results remain usable.</p>` : ""].join("");
   const guidance = containerCheckGuidance(v, s);
   const categoryNote = filter === "coverage" && !native ? '<p class="container-notice-line muted">Local images have no registry counterpart, so repeating a check cannot compare them. Policy exclusions are intentional; new or replaced containers need a fresh matching result.</p>' : filter === "review" ? '<p class="container-notice-line muted">New version tags and pinned digests require manual review. Held image updates wait for their cooldown. These items are separate from applicable image updates.</p>' : "";
-  const scope = native ? '<p class="container-notice-line muted">Coverage: Compose stacks only. Standalone containers are outside Fleetdeck checks.</p>' : "";
+  const scope = native ? '<p class="container-notice-line muted">Standalone containers (made without Compose) are checked too. Allow updates per container: Fleetdeck then rebuilds it from its current settings and goes back to the old one if the new one fails.</p>' : "";
   const prune = native && dockerSettings(v).mode === "managed" ? `<label class="container-prune muted" title="Removes all unused, untagged images on this machine, not only this stack"><input type="checkbox" data-prune ${remember.get("pruneImages") ? "checked" : ""}> remove unused, untagged images after updating</label>` : "";
   return `<section class="group docker-host" id="docker-${id}"><div class="group-head"><span class="container-panel-title">Container updates · ${esc(v.target.name)}</span><div class="container-panel-actions"><span class="host-mode muted">${esc(mode)}</span>${button}${native ? `<button class="small" data-docker-settings="${id}">Settings</button>` : managerLink(v, "Open Dockhand")}</div>${detailsCloseButton(v.target.id, "containers")}</div><div class="container-overview"><div class="container-results-toolbar">${filters}<span class="container-sync muted">${native ? (s.error ? "Last attempt" : "Checked") : "Synced"} ${s.syncedAt ? ago(s.syncedAt) : "never"}${s.stale ? " · last-known results" : ""}</span></div>${notices}${scope}${prune}${categoryNote}${guidance}</div>${shown.length ? table : `<p class="container-empty muted">${s.rows.length ? "No matching per-container results in this category." : native ? (!v.stacks ? "Container images have not been checked. Fetch image updates to compare Compose images; nothing is restarted." : "No Docker Compose stacks found. Standalone containers are not checked by Fleetdeck; their update status is unknown.") : "Container status unavailable."}</p>`}</section>`;
 }

@@ -91,7 +91,7 @@ class ActionRequest(BaseModel):
     # Backup only: a folder (or mounted network share) on the machine to put it in, instead of the default.
     destination: str | None = Field(None, max_length=1024)
     # Stack update only: the Compose project to update, and whether to remove unused old images after.
-    stack: str | None = Field(None, max_length=128)
+    stack: str | None = Field(None, max_length=160)
     prune: bool = False
 
 
@@ -139,6 +139,12 @@ class DockerSettingsRequest(DockerSettings):
 
 class DockhandCheckRequest(BaseModel):
     target_id: str = Field(min_length=1, max_length=512)
+
+
+class StandaloneUpdateRequest(BaseModel):
+    target_id: str = Field(min_length=1, max_length=512)
+    container: str = Field(min_length=1, max_length=128)
+    enabled: bool
 
 
 class MonitorOnlyRequest(BaseModel):
@@ -584,6 +590,17 @@ def create_app(
         try:
             settings = DockerSettings.model_validate(req.model_dump(exclude={"target_id"}))
             jobs.set_docker_settings(req.target_id, settings)
+        except KeyError:
+            raise HTTPException(404, "unknown target") from None
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"docker_settings": settings}
+
+    @app.post("/api/docker/standalone-updates")
+    async def set_standalone_update(req: StandaloneUpdateRequest):
+        """Turn Fleetdeck updates on or off for one container that was not made with Compose."""
+        try:
+            settings = jobs.set_standalone_update(req.target_id, req.container, req.enabled)
         except KeyError:
             raise HTTPException(404, "unknown target") from None
         except ValueError as e:

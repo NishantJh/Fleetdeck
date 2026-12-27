@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 from urllib.parse import urlsplit
@@ -109,6 +110,15 @@ class DockerSettings(BaseModel):
     # Whose Docker Fleetdeck uses: "" finds it by itself (root's, else a user's rootless Docker, see
     # stacks.docker_as_owner), "root" is the system Docker only, a user name is that user's rootless Docker.
     docker_user: str = Field("", pattern=r"^([a-z_][a-z0-9_-]{0,31})?$")
+    # Containers made without Compose that Fleetdeck may update (by container name). Off per container until
+    # chosen: an update rebuilds the container from its settings (see recreate.py).
+    standalone_updates: list[str] = Field(default_factory=list, max_length=500)
+
+    @field_validator("standalone_updates")
+    @classmethod
+    def _standalone_updates(cls, value: list[str]) -> list[str]:
+        names = sorted({v for v in value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", v)})
+        return names
 
     @field_validator("manager_name")
     @classmethod
@@ -191,6 +201,9 @@ class StackService(BaseModel):
     # Container identity and networking, for the services catalogue (see services.py). Only host ports and
     # macvlan/ipvlan IPs become links; bridge/overlay IPs are for matching a proxy's upstream only.
     container_id: str = Field("", max_length=64)
+    # Whose Docker runs it ("" = the automatic choice), set by the scan; containers made without Compose have no
+    # Stack to carry it.
+    docker_user: str = Field("", max_length=32)
     container_name: str = Field("", max_length=128)
     network_mode: str = Field("", max_length=64)
     ports: list[PortMapping] = Field(default_factory=list)

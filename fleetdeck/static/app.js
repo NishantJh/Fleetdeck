@@ -1128,6 +1128,18 @@ $("#confirm-reboot").addEventListener("change", () => {
   $("#confirm-reboot-note").hidden = !$("#confirm-reboot").checked;
 });
 
+async function setStandaloneUpdates(id, container, enabled) {
+  let saved;
+  try {
+    saved = await api("/api/docker/standalone-updates", { method: "POST", body: JSON.stringify({ target_id: id, container, enabled }) });
+  } catch (e) {
+    uiMessage({ title: "Could not change this", text: e.message });
+    return;
+  }
+  for (const v of state.targets) if (v.target.id === id) v.docker_settings = saved.docker_settings;
+  render();
+}
+
 document.addEventListener("click", (e) => {
   const kpi = e.target.closest("[data-kpi]");
   if (kpi) {
@@ -1137,13 +1149,22 @@ document.addEventListener("click", (e) => {
     for (const id of state.selected) if (!state.targets.some((v) => v.target.id === id && matchesKpi(v, state.filter))) state.selected.delete(id);
     closeMachineMenu(); closeMachineInformation(); render(); return;
   }
-  const el = e.target.closest("[data-act],[data-toggle],[data-job],[data-hide],[data-monitor],[data-stack],[data-cmd]");
+  const el = e.target.closest("[data-act],[data-toggle],[data-job],[data-hide],[data-monitor],[data-stack],[data-cmd],[data-standalone],[data-container-update]");
   if (!el || el.disabled) return;
   closeMachineMenu();
   $("#dashboard-menu").open = false;
   if (el.dataset.cmd) { editUpdateCommand(el.dataset.cmd); return; }
   if (el.dataset.monitor) { setMonitorOnly(el.dataset.id, el.dataset.monitor === "1"); return; }
-  if (el.dataset.stack) {
+  if (el.dataset.standalone) { setStandaloneUpdates(el.dataset.id, el.dataset.container, el.dataset.standalone === "on"); return; }
+  if (el.dataset.containerUpdate) {
+    const id = el.dataset.id, name = el.dataset.containerUpdate;
+    const host = state.targets.find((v) => v.target.id === id)?.target.name || id;
+    uiConfirm({
+      title: `Update container ${name} on ${host}?`,
+      text: "Pulls the newer image, stops the container and keeps it, then makes a new one with the same settings. If the new one does not stay up, the old one is started again.",
+      ok: "Update container",
+    }).then((ok) => { if (ok) act("stack-update", [id], { stack: `container:${name}`, prune: !!remember.get("pruneImages") }); });
+  } else if (el.dataset.stack) {
     const id = el.dataset.id, name = el.dataset.stack;
     const host = state.targets.find((v) => v.target.id === id)?.target.name || id;
     uiConfirm({

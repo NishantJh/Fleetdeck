@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import detached
+from . import detached, recreate
 from .backup_runs import DASHBOARD
 from .docker_management import external_settings
 from .executors import Unreachable
@@ -38,6 +38,7 @@ from .stacks import (
     parse_docker_owners,
     parse_pull_failures,
     parse_scan,
+    pull_images_script,
     pull_script,
     update_script,
 )
@@ -231,10 +232,30 @@ class JobManager:
         self.inventory.get(target_id)
         if self.active_job(target_id):
             raise ValueError("Wait for this machine's jobs to finish before changing its settings")
+        # The per-container opt-ins are changed on their own (set_standalone_update), not with the policy.
+        settings = settings.model_copy(
+            update={"standalone_updates": self.get_docker_settings(target_id).standalone_updates}
+        )
         # Unlike check history, a policy must be saved successfully before the UI reports success.
         if self.store is not None:
             self.store.save_docker_settings(target_id, settings)
         self.docker_settings[target_id] = settings
+
+    def set_standalone_update(self, target_id: str, container: str, enabled: bool) -> DockerSettings:
+        """Allow (or stop allowing) Fleetdeck to update one container that was not made with Compose."""
+        self.inventory.get(target_id)
+        if target_id in self.dockhand_targets:
+            raise ValueError("This machine is mapped to Dockhand; its containers are updated there")
+        if not recreate.valid_name(container):
+            raise ValueError("not a container name")
+        settings = self.get_docker_settings(target_id)
+        names = set(settings.standalone_updates)
+        names.add(container) if enabled else names.discard(container)
+        settings = settings.model_copy(update={"standalone_updates": sorted(names)})
+        if self.store is not None:
+            self.store.save_docker_settings(target_id, settings)
+        self.docker_settings[target_id] = settings
+        return settings
 
     def _ensure_docker_action(self, target_id: str, action: JobAction) -> None:
         if action not in ("stacks", "stack-update"):
@@ -414,7 +435,11 @@ class JobManager:
         else:
             _ensure_runnable(target, executor, action)
             self._ensure_updates_allowed(target, action)
-            if action == "stack-update":
+            if action == "stack-update" and recreate.is_container_job(stack):
+                _ensure_container_updatable(
+                    target, self.stacks.get(target_id), self.get_docker_settings(target_id), stack
+                )
+            elif action == "stack-update":
                 _ensure_stack_updatable(target, self.stacks.get(target_id), stack)
         host_id = self._host_id(target)
         if host_id in self._rebooting:
@@ -759,6 +784,8 @@ class JobManager:
             found = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT, owner)), _own_id())
             for stack in found.stacks:
                 stack.docker_user = owner
+            for loose in found.standalone:
+                loose.docker_user = owner
             results.append(found)
         merged = results[0]
         for extra in results[1:]:
@@ -794,17 +821,18 @@ class JobManager:
         """Find the Compose stacks, pull their images (nothing restarts), and see which are behind."""
         job.log.append("== Looking for Docker Compose stacks")
         found = await self._scan_docker(job.target_id, executor)
-        if found.docker != "yes" or not found.stacks:
+        if found.docker != "yes" or not (found.stacks or found.standalone):
             self._set_stacks(job.target_id, found)
             if found.docker == "down":
                 raise RuntimeError(found.error)
             job.log.append(f"== {found.error or 'No Docker Compose stacks found'}")
             return
-        if found.compose == "none":
+        if found.compose == "none" and found.stacks:
             self._set_stacks(job.target_id, found.model_copy(update={"error": "Docker Compose is not installed"}))
             raise RuntimeError("Docker Compose is not installed on this machine")
         running = [s for s in found.stacks if s.running]
-        verdicts = await self._registry_verdicts(running)
+        loose = [x for x in found.standalone if x.status in ("running", "restarting")]
+        verdicts = await self._registry_verdicts(running, loose)
         # Pull only where the registry could not settle it (its login or network may differ from ours).
         pull = (
             [
@@ -815,26 +843,54 @@ class JobManager:
             if verdicts
             else running
         )
+        # Containers outside Compose are only pulled for when updates are turned on for them: a pull moves
+        # the tag, which is what makes the container look outdated.
+        allowed = set(self.get_docker_settings(job.target_id).standalone_updates)
+        pull_images = sorted(
+            {
+                x.image
+                for x in loose
+                if x.container_name in allowed
+                and (not verdicts or ((v := self._verdict_for(verdicts, x)) is not None and v.can_pull_instead))
+            }
+        )
         failures: dict[str, str] = {}
         result = found
-        if pull:
+        if pull or pull_images:
             how = "the registry could not answer for" if verdicts else "fetching newer images for"
-            job.log.append(f"== Found {len(found.stacks)} stack(s); {how} {len(pull)} (nothing is restarted)")
+            job.log.append(
+                f"== Found {len(found.stacks)} stack(s) and {len(found.standalone)} other container(s); "
+                f"{how} {len(pull)} stack(s) and {len(pull_images)} image(s) (nothing is restarted)"
+            )
 
             def shown(stream: str, line: str) -> None:
                 if line := clean_line(line):
                     if not line.startswith("__PULLFAIL__"):
                         on_line(stream, line)
 
-            res = await self._pull_images(executor, pull, shown)
-            if res.rc != 0:
-                raise RuntimeError(
-                    f"pulling images exited with code {res.rc}: {(res.stderr or res.stdout).strip()[-300:]}"
+            if pull:
+                res = await self._pull_images(executor, pull, shown)
+                if res.rc != 0:
+                    raise RuntimeError(
+                        f"pulling images exited with code {res.rc}: {(res.stderr or res.stdout).strip()[-300:]}"
+                    )
+                failures |= parse_pull_failures(res.stdout)
+            for owner in dict.fromkeys(x.docker_user for x in loose if x.image in pull_images):
+                images = sorted({x.image for x in loose if x.image in pull_images and x.docker_user == owner})
+                res = await executor.run(
+                    docker_as_owner(pull_images_script(images), owner), shown, timeout=PULL_TIMEOUT
                 )
-            failures = parse_pull_failures(res.stdout)
+                if res.rc != 0:
+                    raise RuntimeError(
+                        f"pulling images exited with code {res.rc}: {(res.stderr or res.stdout).strip()[-300:]}"
+                    )
+                failures |= parse_pull_failures(res.stdout)
             result = await self._scan_docker(job.target_id, executor)
         else:
-            job.log.append(f"== Found {len(found.stacks)} stack(s); compared with the registries (nothing pulled)")
+            job.log.append(
+                f"== Found {len(found.stacks)} stack(s) and {len(found.standalone)} other container(s); "
+                "compared with the registries (nothing pulled)"
+            )
         self._apply_verdicts(result, verdicts)
         for s in result.stacks:
             s.error = failures.get(s.name)
@@ -846,6 +902,11 @@ class JobManager:
                 job.log.append(f"== {s.name}: no newer image known ({_unknown_note(s)})")
             else:
                 job.log.append(f"== {s.name}: up to date")
+        for x in result.standalone:
+            if x.image in failures:
+                job.log.append(f"! {x.container_name}: could not fetch the image: {failures[x.image]}")
+            elif x.outdated:
+                job.log.append(f"== {x.container_name}: update available")
         self._set_stacks(job.target_id, result)
         if self.after_stacks_check is not None:
             try:
@@ -863,18 +924,19 @@ class JobManager:
     def _apply_verdicts(cls, result: StacksResult, verdicts: dict) -> None:
         """Put what the registry said on every service. A registry that says current clears the local
         comparison's "update": it compared the image this container runs, not only the tag."""
-        for stack in result.stacks:
-            for service in stack.services:
-                verdict = cls._verdict_for(verdicts, service)
-                if verdict is None:
-                    continue
-                service.registry, service.registry_note = verdict.status, verdict.note
-                if verdict.status == "current":
-                    service.outdated = False
-                elif verdict.status == "update" and service.status in ("running", "restarting"):
-                    service.outdated = True
+        for service in [*(x for stack in result.stacks for x in stack.services), *result.standalone]:
+            verdict = cls._verdict_for(verdicts, service)
+            if verdict is None:
+                continue
+            service.registry, service.registry_note = verdict.status, verdict.note
+            if verdict.status == "current":
+                service.outdated = False
+            elif verdict.status == "update" and service.status in ("running", "restarting"):
+                service.outdated = True
 
-    async def _registry_verdicts(self, stacks: list[Stack]) -> dict[tuple[str, str], Verdict]:
+    async def _registry_verdicts(
+        self, stacks: list[Stack], loose: list[StackService] | None = None
+    ) -> dict[tuple[str, str], Verdict]:
         """(image, container image ID) -> what its registry says, for the running services.
 
         Empty without a registry client. The ID is part of the key: two containers can share a tag but run
@@ -884,6 +946,9 @@ class JobManager:
         seen: dict[tuple[str, str], StackService] = {}
         for s in stacks:
             for x in s.running:
+                seen.setdefault((x.image, x.image_id), x)
+        for x in loose or []:
+            if x.status in ("running", "restarting"):
                 seen.setdefault((x.image, x.image_id), x)
         results = await asyncio.gather(
             *(
@@ -895,11 +960,62 @@ class JobManager:
         )
         return dict(zip(seen, results, strict=True))
 
+    async def _container_update(self, job: Job, executor, on_line) -> None:
+        """Update one container that was not made with Compose: see recreate.py."""
+        name = recreate.container_of(job.stack or "")
+        script = ""
+        if job.remote is None:  # not a resume: the script is built from what Docker says about it now
+            known = next(
+                (
+                    x
+                    for x in (self.stacks.get(job.target_id) or StacksResult(checked_at=_now())).standalone
+                    if x.container_name == name
+                ),
+                None,
+            )
+            owner = known.docker_user if known else ""
+            res = await executor.run(docker_as_owner(recreate.inspect_script(name), owner))
+            if res.rc != 0:
+                raise RuntimeError(
+                    f"{name}: Docker could not describe this container ({(res.stderr or '').strip()[-200:]})"
+                )
+            try:
+                plan = recreate.plan(*recreate.parse_inspect(res.stdout))
+            except recreate.Unsupported as e:
+                raise RuntimeError(f"{name}: not updated, nothing was changed: {e}") from None
+            script = docker_as_owner(recreate.update_script(plan, job.prune), owner)
+            job.log.append(f"== Updating container {name} ({plan.image})")
+        await self._upgrade(job, executor, on_line, script, "container update")
+        job.log.append("== Container updated; checking it")
+        try:
+            result = await self._scan_docker(job.target_id, executor)
+        except Exception as e:  # noqa: BLE001 - the update itself worked
+            job.log.append(f"! re-check failed: {e}")
+            return
+        old = self.stacks.get(job.target_id)
+        if old is not None:
+            by_name = {s.name: s.error for s in old.stacks}
+            for s in result.stacks:
+                s.error = by_name.get(s.name)
+        now = next((x for x in result.standalone if x.container_name == name), None)
+        if now is not None:
+            self._apply_verdicts(result, await self._registry_verdicts([], [now]))
+        self._set_stacks(job.target_id, result)
+        if now is None:
+            job.log.append("! the container is no longer there after the update")
+        elif now.status != "running":
+            job.log.append(f"! the container is {now.status}")
+        elif now.outdated:
+            job.log.append("! it still runs an older image")
+
     async def _stack_update(self, job: Job, executor, on_line) -> None:
         def cleaned(stream: str, line: str) -> None:
             if line := clean_line(line):
                 on_line(stream, line)
 
+        if recreate.is_container_job(job.stack):
+            await self._container_update(job, executor, cleaned)
+            return
         script = ""
         if job.remote is None:  # not a resume: the script is built from the last check
             stack = _ensure_stack_updatable(None, self.stacks.get(job.target_id), job.stack)
@@ -1221,6 +1337,28 @@ def _ensure_stack_updatable(target: Target | None, result: StacksResult | None, 
     if not stack.running:
         raise ValueError(f"{who}{stack.name} is stopped; it is not started by an update. Start it first")
     return stack
+
+
+def _ensure_container_updatable(
+    target: Target | None, result: StacksResult | None, settings: DockerSettings, stack: str | None
+) -> StackService:
+    who = f"{target.name}: " if target else ""
+    if target is not None and target.check_only:
+        raise ValueError(f"{who}{target.note or 'can only be checked'}")
+    name = recreate.container_of(stack or "")
+    if not recreate.valid_name(name):
+        raise ValueError(f"{who}not a container name")
+    if name not in settings.standalone_updates:
+        raise ValueError(f"{who}updates for {name} are not turned on; allow them for this container first")
+    found = next((x for x in result.standalone if x.container_name == name), None) if result else None
+    if found is None:
+        raise ValueError(f"{who}no container {name!r} known outside Compose: check Docker on this machine first")
+    own = _own_id()
+    if own and found.container_id and (own.startswith(found.container_id) or found.container_id.startswith(own)):
+        raise ValueError(f"{who}{name} runs this dashboard, which would stop in the middle of its own update")
+    if found.status not in ("running", "restarting"):
+        raise ValueError(f"{who}{name} is stopped; it is not started by an update. Start it first")
+    return found
 
 
 def _ensure_can_roll_back(target: Target, snaps: Snapshots | None) -> None:
