@@ -169,7 +169,7 @@ class Executor:
         self.images, self.scripts = images, []
 
     async def run(self, script, on_line=None, timeout=0):
-        if script == SCAN_SCRIPT:
+        if SCAN_SCRIPT in script:
             out = ["__DOCKER__=yes", "__COMPOSE__=v2"]
             for i, (image, digests) in enumerate(self.images.items()):
                 row = ["__C__", f"stack{i}", "svc", "/srv", "/srv/c.yml", image, "sha256:cc", "running", "c" * 64]

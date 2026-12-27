@@ -617,6 +617,46 @@ def parse_scan(res: ExecResult, own_id: str | None = None) -> StacksResult:
     )
 
 
+_ROOTLESS_HEAD = r"""
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+FD_F=$(mktemp) || exit 1
+cat > "$FD_F" <<'FD_SCRIPT_END'
+"""
+
+_ROOTLESS_TAIL = r"""
+FD_SCRIPT_END
+chmod 644 "$FD_F"
+FD_SOCK=""
+# Root has no working Docker here: look for a rootless Docker (a user's own daemon) and run as that user.
+if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
+  for s in /run/user/*/docker.sock; do
+    [ -S "$s" ] || continue
+    uid=${s#/run/user/}; uid=${uid%%/*}
+    u=$(getent passwd "$uid" | cut -d: -f1)
+    [ -n "$u" ] || continue
+    DOCKER_HOST="unix://$s" docker info >/dev/null 2>&1 || continue
+    FD_SOCK=$s; FD_UID=$uid; FD_USER=$u; break
+  done
+fi
+if [ -n "$FD_SOCK" ]; then
+  echo "Docker here is rootless (user $FD_USER); running as that user." >&2
+  su -s /bin/sh "$FD_USER" -c "XDG_RUNTIME_DIR=/run/user/$FD_UID DOCKER_HOST=unix://$FD_SOCK sh $FD_F"
+else
+  sh "$FD_F"
+fi
+rc=$?
+rm -f "$FD_F"
+exit $rc
+"""
+
+
+def docker_as_owner(script: str) -> str:
+    """Wraps a Docker script so it runs as root, or, when root can't reach Docker but a user runs rootless
+    Docker, as that user (with their own daemon, ``docker login`` and files). Root is used whenever it works,
+    so ordinary installs behave exactly as before."""
+    return _ROOTLESS_HEAD.lstrip("\n") + script.rstrip("\n") + "\n" + _ROOTLESS_TAIL.lstrip("\n")
+
+
 def _compose_args(stack: Stack) -> str:
     args = ["-p", stack.name]
     if stack.working_dir:

@@ -659,3 +659,14 @@ def test_a_container_on_the_tags_own_platform_manifest_is_not_outdated():
     assert service.manifest_id == manifest and not service.outdated
     other = US.join(["__M__", "b" * 64, "null"])
     assert parse_scan(_scan(_row(), other, images=images)).stacks[0].services[0].outdated
+
+
+def test_docker_as_owner_runs_the_script_as_is_without_docker_or_rootless(tmp_path):
+    import subprocess
+
+    from fleetdeck.stacks import docker_as_owner
+
+    wrapped = docker_as_owner("echo hello \"$US\" 'x'\nexit 7\n")
+    assert "echo hello" in wrapped and "/run/user/*/docker.sock" in wrapped
+    res = subprocess.run(["sh", "-c", wrapped], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert res.stdout.strip() == "hello  x" and res.returncode == 7

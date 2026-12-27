@@ -144,7 +144,7 @@ class DemoExecutor:
 
     async def _docker(self, script: str, on_line) -> ExecResult:
         """The Docker check, pull and update scripts (see stacks.py), as a pretend run."""
-        if script == SCAN_SCRIPT:
+        if SCAN_SCRIPT in script:
             return ExecResult(rc=0, stdout=self._scan())
         stacks = self.stacks or {}
         if " up -d " in script:
@@ -191,7 +191,7 @@ class DemoExecutor:
             head += f"__CSAPP__={self.app}\n"
         if script == BOOT_ID_SCRIPT:
             return ExecResult(rc=0, stdout=f"__BOOT__={self.boot_id}\n")
-        if script == SCAN_SCRIPT or "docker compose version" in script:
+        if SCAN_SCRIPT in script or "docker compose version" in script:
             return await self._docker(script, on_line)
         if script == REBOOT_NOW_SCRIPT:
             self.boot_id, self.reboot_pending = uuid.uuid4().hex, False

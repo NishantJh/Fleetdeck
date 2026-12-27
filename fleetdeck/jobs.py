@@ -28,7 +28,7 @@ from .models import (
 )
 from .registry import RegistryClient, Verdict
 from .snapshots import Snapshots, prune, snapshot_name, unsupported
-from .stacks import SCAN_SCRIPT, _own_id, parse_pull_failures, parse_scan, pull_script, update_script
+from .stacks import SCAN_SCRIPT, _own_id, docker_as_owner, parse_pull_failures, parse_scan, pull_script, update_script
 from .store import Store, mark_interrupted
 from .updates import (
     BOOT_ID_SCRIPT,
@@ -731,7 +731,7 @@ class JobManager:
     async def _stacks_check(self, job: Job, executor, on_line) -> None:
         """Find the Compose stacks, pull their images (nothing restarts), and see which are behind."""
         job.log.append("== Looking for Docker Compose stacks")
-        found = parse_scan(await executor.run(SCAN_SCRIPT), _own_id())
+        found = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
         if found.docker != "yes" or not found.stacks:
             self._set_stacks(job.target_id, found)
             if found.docker == "down":
@@ -764,13 +764,13 @@ class JobManager:
                     if not line.startswith("__PULLFAIL__"):
                         on_line(stream, line)
 
-            res = await executor.run(pull_script(pull), shown, timeout=PULL_TIMEOUT)
+            res = await executor.run(docker_as_owner(pull_script(pull)), shown, timeout=PULL_TIMEOUT)
             if res.rc != 0:
                 raise RuntimeError(
                     f"pulling images exited with code {res.rc}: {(res.stderr or res.stdout).strip()[-300:]}"
                 )
             failures = parse_pull_failures(res.stdout)
-            result = parse_scan(await executor.run(SCAN_SCRIPT), _own_id())
+            result = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
         else:
             job.log.append(f"== Found {len(found.stacks)} stack(s); compared with the registries (nothing pulled)")
         self._apply_verdicts(result, verdicts)
@@ -841,12 +841,12 @@ class JobManager:
         script = ""
         if job.remote is None:  # not a resume: the script is built from the last check
             stack = _ensure_stack_updatable(None, self.stacks.get(job.target_id), job.stack)
-            script = update_script(stack, job.prune)
+            script = docker_as_owner(update_script(stack, job.prune))
             job.log.append(f"== Updating Docker stack {stack.name}")
         await self._upgrade(job, executor, cleaned, script, "stack update")
         job.log.append("== Stack updated; checking it")
         try:
-            result = parse_scan(await executor.run(SCAN_SCRIPT), _own_id())
+            result = parse_scan(await executor.run(docker_as_owner(SCAN_SCRIPT)), _own_id())
         except Exception as e:  # noqa: BLE001 - the update itself worked
             job.log.append(f"! re-check failed: {e}")
             return
