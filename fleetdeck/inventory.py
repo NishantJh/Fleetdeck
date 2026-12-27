@@ -15,6 +15,7 @@ from .providers.demo import DemoProvider
 from .providers.incus import IncusProvider
 from .providers.proxmox import ProxmoxProvider
 from .providers.ssh_hosts import SSHHostsProvider
+from .restore_test import RestorePreviewer
 from .snapshots import Snapshots
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class Inventory:
         # What the "Back up" button runs, for the hosts that have one.
         self.backup_runs: dict[str, BackupRun] = {}
         self.power: dict[str, GuestPower] = {}
+        self.restore_previews: dict[str, RestorePreviewer] = {}
         self._refreshed = 0.0
         self._lock = asyncio.Lock()
 
@@ -69,6 +71,7 @@ class Inventory:
             snapshots: dict[str, Snapshots] = {}
             backup_runs: dict[str, BackupRun] = {}
             power: dict[str, GuestPower] = {}
+            previews: dict[str, RestorePreviewer] = {}
             errors: dict[str, str] = {}
             for provider, res in zip(self.providers, results, strict=True):
                 if isinstance(res, BaseException):
@@ -91,8 +94,10 @@ class Inventory:
                 snapshots.update(getattr(provider, "snapshots", {}))
                 backup_runs.update(getattr(provider, "backup_runs", {}))
                 power.update(getattr(provider, "power", {}))
+                previews.update(getattr(provider, "restore_previews", {}))
             self.targets, self.snapshots, self.backup_runs, self.errors = targets, snapshots, backup_runs, errors
             self.power = power
+            self.restore_previews = previews
             self._refreshed = time.monotonic()
 
     def invalidate(self) -> None:
