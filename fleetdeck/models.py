@@ -54,6 +54,8 @@ class Target(BaseModel):
     can_snapshot: bool = False
     # A stopped, unprotected Proxmox guest; starting does not require guest execution.
     can_start: bool = False
+    # A Proxmox guest the Restore test preview works on (see restore_test.py).
+    can_restore_test: bool = False
     # A host the "Back up" button works on (see backup_runs.py).
     can_backup: bool = False
     # Set monitor-only in the config: checked as usual, never updated from here (see JobManager.monitor_only).

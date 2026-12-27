@@ -348,7 +348,12 @@ def create_app(
                 )
         views = [
             TargetView(
-                target=t.model_copy(update={"can_start": False}) if t.can_start and t.id not in inventory.power else t,
+                target=t.model_copy(
+                    update={
+                        "can_start": t.can_start and t.id in inventory.power,
+                        "can_restore_test": t.id in inventory.restore_previews,
+                    }
+                ),
                 check=(check := jobs.checks.get(t.id)),
                 active_job=_light(jobs.active_job(t.id)),
                 hidden=t.id in jobs.hidden,
@@ -889,6 +894,15 @@ def create_app(
             raise HTTPException(400, f"set to monitor only in the config file: {', '.join(in_config)}")
         jobs.set_monitor_only(ids, req.monitor_only)
         return {"monitor_only": sorted(jobs.monitor_only_ids)}
+
+    @app.get("/api/targets/{target_id}/restore-test")
+    async def restore_test_preview(target_id: str, storage: str | None = Query(None, max_length=100)):
+        """What a test restore of this Proxmox guest would do. Read-only: nothing is restored or started."""
+        await inventory.refresh()
+        previewer = inventory.restore_previews.get(target_id)
+        if previewer is None:
+            raise HTTPException(404, "restore test is only available for Proxmox guests")
+        return await previewer.preview(storage)
 
     @app.get("/api/jobs")
     async def list_jobs(limit: int = Query(50, ge=1, le=500)):

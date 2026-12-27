@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from .. import recreate
 from ..host_backups import NOT_SET_UP
 from ..models import BackupInfo, ExecResult, Target
+from ..restore_test import BackupRef, RestorePreview, build_preview
 from ..stacks import SCAN_SCRIPT, US
 from ..updates import (
     BOOT_ID_SCRIPT,
@@ -300,6 +301,47 @@ _DEMO_BACKUPS = {
 }
 
 
+_GB = 1024**3
+_DEMO_STORAGES = [
+    {"storage": "local-lvm", "avail": 400 * _GB, "total": 900 * _GB, "active": 1, "content": "rootdir,images"},
+    {"storage": "fast-ssd", "avail": 20 * _GB, "total": 100 * _GB, "active": 1, "content": "rootdir,images"},
+]
+_DEMO_CONFIGS = {
+    "pihole": (
+        "arch: amd64\ncores: 2\ndescription: admin password is hunter2\nhostname: pihole\nmemory: 1024\n"
+        "net0: name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:01,ip=dhcp\nonboot: 1\nostype: debian\n"
+        "rootfs: local-lvm:vm-101-disk-0,size=8G\nswap: 512\nunprivileged: 1\n"
+    ),
+    "alpine-dns": (
+        "arch: amd64\ncores: 1\nhostname: alpine-dns\nmemory: 512\nmp0: /mnt/media,mp=/media\n"
+        "mp1: local-lvm:vm-102-disk-1,mp=/data,size=30G\nnet0: name=eth0,bridge=vmbr0,ip=dhcp\nostype: alpine\n"
+        "rootfs: local-lvm:vm-102-disk-0,size=2G\nswap: 256\nunprivileged: 1\n"
+    ),
+}
+
+
+class DemoRestorePreview:
+    """Canned Proxmox answers through the real preview logic."""
+
+    def __init__(self, name: str, kind: str, backup: BackupRef | None, config: str | None):
+        self.name, self.kind, self.backup, self.config = name, kind, backup, config
+
+    async def preview(self, storage: str | None = None) -> RestorePreview:
+        return build_preview(
+            name=self.name,
+            kind=self.kind,
+            backup=self.backup,
+            backup_note=None,
+            config_text=self.config,
+            config_error=None,
+            storages_raw=_DEMO_STORAGES,
+            storages_error=None,
+            free_memory=12 * _GB,
+            has_ssh=True,
+            requested_storage=storage,
+        )
+
+
 class DemoProvider:
     name = "demo"
 
@@ -307,6 +349,7 @@ class DemoProvider:
         self._found: Discovered | None = None
         self.snapshots: dict[str, DemoSnapshots] = {}
         self.backup_runs: dict[str, DemoBackup] = {}
+        self.restore_previews: dict[str, DemoRestorePreview] = {}
 
     async def discover(self) -> Discovered:
         if self._found is not None:
@@ -347,6 +390,18 @@ class DemoProvider:
                 can_snapshot=kind != "host" and platform != "ssh",
                 can_backup=name in _DEMO_BACKUPS,
             )
+            if platform == "proxmox" and kind in ("lxc", "vm"):
+                info = backups.get(name)
+                ref = (
+                    BackupRef(
+                        when=info.last, storage=info.storage or "", volid="", size=3 * _GB, verified=info.verified
+                    )
+                    if info and info.last
+                    else None
+                )
+                self.restore_previews[t.id] = DemoRestorePreview(
+                    name, "qemu" if kind == "vm" else "lxc", ref, _DEMO_CONFIGS.get(name)
+                )
             if t.can_backup:
                 self.backup_runs[t.id] = DemoBackup(_DEMO_BACKUPS[name])
             ex = DemoExecutor(

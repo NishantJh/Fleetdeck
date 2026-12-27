@@ -539,6 +539,7 @@ function openMachineMenu(id, trigger) {
     (!containerOnly ? `<button data-docker-settings="${esc(id)}">${icon("settings")}Docker management</button>` : "") +
     (!containerOnly && canUpgrade(t) ? `<button data-cmd="${esc(id)}" title="${esc(v.update_command ? `Update runs: ${v.update_command}` : "Use the machine's own update command instead of the built-in OS upgrade")}">${icon("terminal")}Update command…</button>` : "") +
     (!containerOnly ? `<button data-monitor="${v.monitor_only ? "0" : "1"}" data-id="${esc(id)}" ${t.monitor_only ? "disabled" : ""} title="${t.monitor_only ? "Set to monitor only in configuration" : v.monitor_only ? "Allow OS and native container updates again" : "Keep checking; block OS and native container updates"}">${icon(v.monitor_only ? "download" : "eye")}${v.monitor_only ? "Allow updates" : "Monitor only"}</button>` : "") +
+    (!containerOnly && t.can_restore_test ? `<button data-restore-test="${esc(id)}" title="Preview a test restore of this guest's newest backup. Changes nothing.">${icon("backup")}Restore test…</button>` : "") +
     (!containerOnly && state.console?.enabled && !["stopped", "offline"].includes(t.status) ? `<button data-run="${esc(id)}">${icon("terminal")}Run command</button>` : "") +
     (containerOnly ? `<button data-open-docker="${esc(id)}" data-container-filter="all">${icon("list")}${!v.dockhand && !dockerEnabled(v) ? "View management details" : "View container details"}</button>` : `<button data-hide="${v.hidden ? "0" : "1"}" data-id="${esc(id)}">${icon(v.hidden ? "eye" : "eyeOff")}${v.hidden ? "Unhide machine" : "Hide machine"}</button>`);
   if (containerOnly && state.view === "containers") menu.innerHTML += `<button data-docker-settings="${esc(id)}">${icon("settings")}Docker management</button>`;
@@ -1149,11 +1150,16 @@ document.addEventListener("click", (e) => {
     for (const id of state.selected) if (!state.targets.some((v) => v.target.id === id && matchesKpi(v, state.filter))) state.selected.delete(id);
     closeMachineMenu(); closeMachineInformation(); render(); return;
   }
-  const el = e.target.closest("[data-act],[data-toggle],[data-job],[data-hide],[data-monitor],[data-stack],[data-cmd],[data-standalone],[data-container-update]");
+  const el = e.target.closest("[data-act],[data-toggle],[data-job],[data-hide],[data-monitor],[data-stack],[data-cmd],[data-standalone],[data-container-update],[data-restore-test]");
   if (!el || el.disabled) return;
   closeMachineMenu();
   $("#dashboard-menu").open = false;
   if (el.dataset.cmd) { editUpdateCommand(el.dataset.cmd); return; }
+  if (el.dataset.restoreTest) {
+    const v = state.targets.find((item) => item.target.id === el.dataset.restoreTest);
+    window.FleetdeckRestoreTest.open(el.dataset.restoreTest, v?.target.name || "guest");
+    return;
+  }
   if (el.dataset.monitor) { setMonitorOnly(el.dataset.id, el.dataset.monitor === "1"); return; }
   if (el.dataset.standalone) { setStandaloneUpdates(el.dataset.id, el.dataset.container, el.dataset.standalone === "on"); return; }
   if (el.dataset.containerUpdate) {

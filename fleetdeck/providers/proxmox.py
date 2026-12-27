@@ -15,6 +15,7 @@ from ..executors import DEFAULT_TIMEOUT, LineCallback, PctExecutor, PveAgentExec
 from ..host_backups import HostBackups
 from ..models import BackupInfo, CheckResult, ExecResult, Package, Target
 from ..power import ProxmoxGuestPower
+from ..restore_test import BackupRef, ProxmoxRestorePreview
 from ..snapshots import PveSnapshots
 from ..tls import PinnedTransport
 from ..updates import REBOOT_SCRIPT, parse_apt, parse_reboot
@@ -40,7 +41,7 @@ NO_BACKUP_PRIVS = (
 class BackupIndex:
     """Backups found on all storages, by VMID."""
 
-    latest: dict[int, tuple[datetime, str, bool | None]] = field(default_factory=dict)
+    latest: dict[int, BackupRef] = field(default_factory=dict)
     counts: dict[int, int] = field(default_factory=dict)
     not_in_job: set[int] | None = None  # None: unknown
     note: str | None = None
@@ -173,6 +174,7 @@ class ProxmoxProvider:
         self.snapshots: dict[str, PveSnapshots] = {}
         self.power: dict[str, ProxmoxGuestPower] = {}
         self.backup_runs: dict[str, BackupRun] = {}
+        self.restore_previews: dict[str, ProxmoxRestorePreview] = {}
         self.host_backups = HostBackups()
         self.client = httpx.AsyncClient(
             base_url=cfg.api_url.rstrip("/") + "/api2/json",
@@ -276,8 +278,11 @@ class ProxmoxProvider:
                 state = (item.get("verification") or {}).get("state")
                 verified = {"ok": True, "failed": False}.get(state)
                 index.counts[vmid] = index.counts.get(vmid, 0) + 1
-                if vmid not in index.latest or when > index.latest[vmid][0]:
-                    index.latest[vmid] = (when, name, verified)
+                if vmid not in index.latest or when > index.latest[vmid].when:
+                    index.latest[vmid] = BackupRef(
+                        when=when, storage=name, volid=item.get("volid") or "", node=None if shared else node,
+                        size=item.get("size"), verified=verified,
+                    )  # fmt: skip
         if not read_any:
             index.note = "; ".join(errors) or NO_BACKUP_STORAGE
         elif errors:
@@ -293,6 +298,15 @@ class ProxmoxProvider:
         if read_any or not errors:
             self._backups, self._backups_at = index, time.monotonic()
         return index
+
+    async def _latest_backup(self, vmid: int) -> tuple[BackupRef | None, str | None]:
+        """The newest backup of a guest, read fresh if the cached index is old. The note says why there is none."""
+        try:
+            nodes = [n["node"] for n in await self._get("/nodes") if n.get("status") == "online"]
+            index = await self._backup_index(nodes)
+        except Exception as e:  # noqa: BLE001 - the preview says what went wrong
+            return None, f"could not read backups: {e}"
+        return index.latest.get(vmid), index.note
 
     async def _lacks_backup_privs(self) -> bool:
         """Whether the token is missing a privilege PVE wants before it lists backups."""
@@ -323,18 +337,23 @@ class ProxmoxProvider:
         if vmid not in index.latest:
             # Without a readable storage, "no backup" would be a guess.
             return BackupInfo(stale=index.note is None, in_job=in_job, note=index.note)
-        when, storage, verified = index.latest[vmid]
+        ref = index.latest[vmid]
+        when, storage, verified = ref.when, ref.storage, ref.verified
         stale = datetime.now(UTC) - when > timedelta(hours=self.cfg.backup_max_age_hours)
         return BackupInfo(
             last=when, storage=storage, count=index.counts[vmid], stale=stale, in_job=in_job, verified=verified,
             note=index.note,
         )  # fmt: skip
 
+    def _restore_preview(self, node: str, kind: str, vmid: int, name: str, has_ssh: bool) -> ProxmoxRestorePreview:
+        return ProxmoxRestorePreview(self.client, node, kind, vmid, name, has_ssh, lambda: self._latest_backup(vmid))
+
     async def discover(self) -> Discovered:
         found: Discovered = []
         snapshots: dict[str, PveSnapshots] = {}
         power: dict[str, ProxmoxGuestPower] = {}
         backup_runs: dict[str, BackupRun] = {}
+        previews: dict[str, ProxmoxRestorePreview] = {}
         node_ips, nodes, can_power = await asyncio.gather(self._node_ips(), self._get("/nodes"), self._can_power())
         backups = None
         if self.cfg.backup_max_age_hours:
@@ -419,6 +438,8 @@ class ProxmoxProvider:
                     power[t.id] = ProxmoxGuestPower(self.client, nname, "lxc", vmid)
                 if t.can_snapshot:
                     snapshots[t.id] = PveSnapshots(self.client, nname, "lxc", vmid)
+                if not ct.get("template"):
+                    previews[t.id] = self._restore_preview(nname, "lxc", vmid, t.name, ssh is not None)
                 found.append((t, PctExecutor(ssh, vmid) if ssh else None))  # type: ignore[arg-type]
 
             vms = await self._get(f"/nodes/{nname}/qemu")
@@ -472,10 +493,12 @@ class ProxmoxProvider:
                     power[t.id] = ProxmoxGuestPower(self.client, nname, "qemu", vmid)
                 if t.can_snapshot:
                     snapshots[t.id] = PveSnapshots(self.client, nname, "qemu", vmid)
+                previews[t.id] = self._restore_preview(nname, "qemu", vmid, t.name, ssh is not None)
                 found.append((t, PveAgentExecutor(self.client, nname, vmid)))
             if protected_here:
                 host.no_reboot = f"runs protected guest {', '.join(protected_here)}; reboot it from the Proxmox UI"
         self.power = power
         self.snapshots = snapshots
         self.backup_runs = backup_runs
+        self.restore_previews = previews
         return found

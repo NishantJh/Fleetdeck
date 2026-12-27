@@ -1,0 +1,199 @@
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from fleetdeck.app import create_app
+from fleetdeck.config import AppConfig
+from fleetdeck.restore_test import (
+    GIB,
+    BackupRef,
+    ProxmoxRestorePreview,
+    build_preview,
+    build_safe_config,
+    parse_config,
+)
+
+LXC = """\
+#secret notes
+arch: amd64
+cores: 2
+cipassword: hunter2
+description: root password is hunter2
+hostname: web
+memory: 1024
+mp0: /mnt/media,mp=/media
+mp1: local-lvm:vm-100-disk-1,mp=/data,size=30G
+mp2: local-lvm:vm-100-disk-2,mp=/scratch,size=5G,backup=0
+net0: name=eth0,bridge=vmbr0,ip=dhcp
+onboot: 1
+ostype: debian
+rootfs: local-lvm:vm-100-disk-0,size=8G
+swap: 512
+unprivileged: 1
+usb0: host=1-1
+lxc.cgroup2.devices.allow: c 189:* rwm
+
+[snap1]
+cores: 8
+net9: name=eth9
+"""
+VM = """\
+agent: 1
+boot: order=scsi0;ide2
+cores: 2
+ide2: none,media=cdrom
+memory: 2048
+net0: virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0
+scsi0: local-lvm:vm-200-disk-0,size=32G
+scsi1: /dev/disk/by-id/ata-x
+hostpci0: 0000:01:00.0
+sockets: 1
+"""
+REF = BackupRef(when=datetime(2026, 12, 1, tzinfo=UTC), storage="pbs", volid="pbs:backup/ct/100/x", size=3 * GIB)
+STORAGES = [
+    {"storage": "big", "avail": 400 * GIB, "total": 900 * GIB, "active": 1, "content": "rootdir,images"},
+    {"storage": "small", "avail": 20 * GIB, "total": 100 * GIB, "active": 1, "content": "rootdir,images"},
+    {"storage": "isos", "avail": 900 * GIB, "total": 900 * GIB, "active": 1, "content": "iso"},
+    {"storage": "off", "avail": 900 * GIB, "total": 900 * GIB, "active": 0, "content": "rootdir,images"},
+]
+
+
+def preview(kind="lxc", config=LXC, **over):
+    args = dict(
+        name="g", kind=kind, backup=REF, backup_note=None, config_text=config, config_error=None,
+        storages_raw=STORAGES, storages_error=None, free_memory=8 * GIB, has_ssh=True,
+    )  # fmt: skip
+    return build_preview(**{**args, **over})
+
+
+def test_parse_config_stops_at_snapshots_and_skips_comments():
+    conf = parse_config(LXC)
+    assert conf["cores"] == "2" and "net9" not in conf and "#secret notes" not in conf
+
+
+def test_lxc_safe_config_keeps_only_the_safe_list_and_never_shows_values():
+    safe = build_safe_config("lxc", parse_config(LXC))
+    assert safe.kept == {
+        "arch": "amd64", "cores": "2", "memory": "1024", "ostype": "debian", "swap": "512", "unprivileged": "1",
+    }  # fmt: skip
+    assert [(d.key, d.storage, d.size_bytes) for d in safe.disks] == [
+        ("mp1", "local-lvm", 30 * GIB),
+        ("rootfs", "local-lvm", 8 * GIB),
+    ]
+    reasons = {d.key: d.reason for d in safe.dropped}
+    assert "bind mount" in reasons["mp0"] and "not part of the backup" in reasons["mp2"]
+    assert "network card" in reasons["net0"] and "login" in reasons["cipassword"]
+    assert "hardware" in reasons["usb0"] and "hardware" in reasons["lxc.cgroup2.devices.allow"]
+    assert "never starts" in reasons["onboot"]
+    assert "hunter2" not in repr(safe.dropped) and "hunter2" not in repr(safe.kept)
+
+
+def test_unknown_lines_are_dropped_and_shown():
+    safe = build_safe_config("lxc", {"cores": "1", "weird": "x", "rootfs": "a:b,size=1G"})
+    assert [(d.key, d.reason) for d in safe.dropped] == [("weird", "not on the safe list")]
+
+
+def test_vm_drops_cdrom_passthrough_and_hardware():
+    safe = build_safe_config("qemu", parse_config(VM))
+    assert [d.key for d in safe.disks] == ["scsi0"]
+    assert {d.key for d in safe.dropped} == {"ide2", "net0", "scsi1", "hostpci0"}
+    assert safe.has_agent and safe.kept["boot"] == "order=scsi0;ide2"
+
+
+def test_preview_can_run_and_picks_a_fitting_storage():
+    p = preview()
+    assert p.can_run and p.blockers == []
+    assert p.storage == "big" and [s.name for s in p.storages] == ["big", "small"]  # no iso-only or inactive storage
+    assert p.disk_total_bytes == 38 * GIB
+    assert any("network" in c for c in p.cant_tell) and any("mounts" in c for c in p.cant_tell)
+
+
+def test_space_rule_needs_the_disks_and_ten_percent_free_after():
+    p = preview(requested_storage="small")  # 20 GB free of 100 GB, copy needs 38 GB
+    assert not p.can_run and any("not enough space on small" in b for b in p.blockers)
+    p = preview(config=LXC.replace("30G", "8G"), requested_storage="small")  # 16 GB: leaves 4 GB, under 10 GB
+    assert not p.can_run and "less than 10%" in p.blockers[0]
+
+
+def test_unknown_storage_is_a_blocker():
+    p = preview(requested_storage="isos")
+    assert not p.can_run and "can't hold" in p.blockers[0]
+
+
+def test_memory_needs_guest_plus_two_gb():
+    assert not preview(free_memory=2 * GIB).can_run
+    assert preview(free_memory=3 * GIB).can_run
+
+
+def test_blockers():
+    assert "no SSH" in preview(has_ssh=False).blockers[0]
+    p = preview(backup=None, config_text=None, backup_note="no storage")
+    assert p.blockers == ["no storage"] and p.backup is None
+    assert "privileged" in preview(config=LXC.replace("unprivileged: 1\n", "")).blockers[0]
+    assert "size" in preview(config="cores: 1\nrootfs: a:b\nunprivileged: 1").blockers[0]
+    assert "403" in preview(config_text=None, config_error="403").blockers[0]
+
+
+def test_vm_without_agent_says_cant_tell():
+    p = preview("qemu", VM.replace("agent: 1\n", ""))
+    assert p.can_run and any("guest agent" in c for c in p.cant_tell)
+
+
+async def _previewer(handler, backup=REF, has_ssh=True):
+    async def find():
+        return backup, None
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://pve:8006/api2/json")
+    return ProxmoxRestorePreview(client, "pve", "lxc", 100, "web", has_ssh, find)
+
+
+async def test_preview_uses_only_get_calls():
+    calls = []
+
+    def handle(req):
+        calls.append((req.method, req.url.path, dict(req.url.params)))
+        data = {
+            "/api2/json/nodes/pve/vzdump/extractconfig": LXC,
+            "/api2/json/nodes/pve/storage": STORAGES,
+            "/api2/json/nodes/pve/status": {"memory": {"free": 8 * GIB}},
+        }[req.url.path]
+        return httpx.Response(200, json={"data": data})
+
+    p = await (await _previewer(handle)).preview("big")
+    assert p.can_run and p.storage == "big"
+    assert {m for m, _, _ in calls} == {"GET"}
+    assert calls[0][2] == {"volume": "pbs:backup/ct/100/x"}
+
+
+async def test_preview_403_on_config_explains_the_permissions():
+    def handle(req):
+        return httpx.Response(403, json={"data": None})
+
+    p = await (await _previewer(handle)).preview()
+    assert not p.can_run and "VM.Backup" in p.blockers[0]
+
+
+def test_demo_route_previews_guests_only():
+    with TestClient(create_app(AppConfig(demo=True))) as client:
+        targets = {t["target"]["name"]: t["target"] for t in client.get("/api/targets").json()["targets"]}
+        assert targets["pihole"]["can_restore_test"] and not targets["pve"]["can_restore_test"]
+        assert not targets["pi4"]["can_restore_test"] and not targets["web"]["can_restore_test"]
+        ok = client.get(f"/api/targets/{targets['pihole']['id']}/restore-test").json()
+        assert ok["can_run"] and "hunter2" not in str(ok)
+        bind = client.get(f"/api/targets/{targets['alpine-dns']['id']}/restore-test").json()
+        assert any(d["key"] == "mp0" for d in bind["dropped"])
+        tight = client.get(f"/api/targets/{targets['alpine-dns']['id']}/restore-test?storage=fast-ssd").json()
+        assert not tight["can_run"] and "not enough space" in tight["blockers"][0]
+        none = client.get(f"/api/targets/{targets['docker-vm']['id']}/restore-test").json()
+        assert not none["can_run"] and none["backup"] is None
+        odd = client.get(f"/api/targets/{targets['pihole']['id']}/restore-test?storage=nope").json()
+        assert not odd["can_run"] and "can't hold" in odd["blockers"][0]
+        assert client.get(f"/api/targets/{targets['pve']['id']}/restore-test").status_code == 404
+        assert client.get("/api/targets/zzz/restore-test").status_code == 404
+
+
+@pytest.mark.parametrize("bad", ["", "x"])
+def test_unreadable_config_text_is_not_a_crash(bad):
+    assert not preview(config=bad).can_run
