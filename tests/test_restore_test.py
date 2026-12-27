@@ -122,9 +122,23 @@ def test_unknown_storage_is_a_blocker():
     assert not p.can_run and "can't hold" in p.blockers[0]
 
 
-def test_memory_needs_guest_plus_two_gb():
+def test_container_memory_is_a_limit_so_it_is_counted_for_at_most_one_gb():
+    big = LXC.replace("memory: 1024", "memory: 8192")
     assert not preview(free_memory=2 * GIB).can_run
     assert preview(free_memory=3 * GIB).can_run
+    assert preview(config=big, free_memory=3 * GIB).can_run
+    assert not preview(config=big, free_memory=3 * GIB - 1).can_run
+
+
+def test_vm_needs_its_whole_ram_plus_two_gb():
+    assert not preview("qemu", VM, free_memory=4 * GIB - 1).can_run
+    assert preview("qemu", VM, free_memory=4 * GIB).can_run
+
+
+def test_memory_blocker_says_ram_and_how_much_is_short():
+    msg = preview(free_memory=1 * GIB).blockers[0]
+    assert "RAM, not disk space" in msg and "1.0 GB of RAM plus 2.0 GB spare" in msg and "1.0 GB available" in msg
+    assert "does not report" in preview(free_memory=1 * GIB, memory_is_estimate=True).blockers[0]
 
 
 def test_blockers():
@@ -165,6 +179,29 @@ async def test_preview_uses_only_get_calls():
     assert p.can_run and p.storage == "big"
     assert {m for m, _, _ in calls} == {"GET"}
     assert calls[0][2] == {"volume": "pbs:backup/ct/100/x"}
+
+
+async def _mem_preview(memory: dict):
+    def handle(req):
+        data = {
+            "/api2/json/nodes/pve/vzdump/extractconfig": LXC,
+            "/api2/json/nodes/pve/storage": STORAGES,
+            "/api2/json/nodes/pve/status": {"memory": memory},
+        }[req.url.path]
+        return httpx.Response(200, json={"data": data})
+
+    return await (await _previewer(handle)).preview("big")
+
+
+async def test_preview_uses_available_memory_when_proxmox_reports_it():
+    # 0.5 GB "free" but 6 GB available (page cache the kernel can give back): fine
+    assert (await _mem_preview({"free": GIB // 2, "available": 6 * GIB})).can_run
+
+
+async def test_preview_falls_back_to_free_memory_on_older_proxmox():
+    p = await _mem_preview({"free": GIB})
+    assert not p.can_run and "does not report" in p.blockers[0]
+    assert (await _mem_preview({"free": 8 * GIB})).can_run
 
 
 async def test_preview_403_on_config_explains_the_permissions():

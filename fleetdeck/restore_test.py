@@ -20,7 +20,8 @@ from pydantic import BaseModel
 
 GIB = 1024**3
 FREE_AFTER = 0.10  # share of the storage that must still be free after the copy is restored
-RAM_HEADROOM = 2 * GIB  # free memory wanted on the node on top of the guest's own RAM
+RAM_HEADROOM = 2 * GIB  # memory the node must still have spare on top of what the copy needs
+LXC_RAM_NEEDED = 1 * GIB  # most a container copy is counted for: its RAM is a limit, not a reservation
 NO_PRIVS = (
     "Proxmox would not let Fleetdeck read the backup's config: the API token needs VM.Backup and "
     "Datastore.AllocateSpace. Open Setup and press Connect on this machine again to update its permissions"
@@ -213,6 +214,12 @@ def _gb(n: int) -> str:
     return f"{n / GIB:.1f} GB"
 
 
+def memory_needed(kind: str, guest_bytes: int) -> int:
+    """RAM the copy is counted for. A VM takes its whole RAM. A container's RAM is only a limit it may grow
+    to, so it is counted for at most LXC_RAM_NEEDED; the spare headroom on top covers the rest."""
+    return min(guest_bytes, LXC_RAM_NEEDED) if kind == "lxc" else guest_bytes
+
+
 def build_preview(
     *,
     name: str,
@@ -225,6 +232,7 @@ def build_preview(
     storages_error: str | None,
     free_memory: int | None,
     has_ssh: bool,
+    memory_is_estimate: bool = False,
     requested_storage: str | None = None,
 ) -> RestorePreview:
     blockers: list[str] = []
@@ -269,12 +277,18 @@ def build_preview(
                     blockers.append(f"no storage on this node can hold a {'container' if kind == 'lxc' else 'VM'} disk")
                 elif not pick.fits:
                     blockers.append(f"not enough space on {pick.name}: {pick.reason}")
+        needed = memory_needed(kind, memory_bytes)
         if free_memory is None:
-            blockers.append("could not read the node's free memory")
-        elif free_memory < memory_bytes + RAM_HEADROOM:
+            blockers.append("could not read the node's memory")
+        elif free_memory < needed + RAM_HEADROOM:
             blockers.append(
-                f"not enough memory on the node: the copy needs {_gb(memory_bytes)} plus {_gb(RAM_HEADROOM)} free, "
-                f"{_gb(free_memory)} is free"
+                f"not enough memory (RAM, not disk space) on the node: the copy needs {_gb(needed)} of RAM "
+                f"plus {_gb(RAM_HEADROOM)} spare, and the node has {_gb(free_memory)} "
+                + (
+                    "free (this Proxmox version does not report how much is available)"
+                    if memory_is_estimate
+                    else "available"
+                )
             )
     dropped_keys = [d.key for d in safe.dropped]
     if any(k.startswith("net") for k in dropped_keys):
@@ -352,6 +366,7 @@ class ProxmoxRestorePreview:
             except httpx.HTTPError as e:
                 config_error = f"could not read the backup's config: {e}"
         storages_raw = storages_error = free_memory = None
+        memory_is_estimate = False
         if backup is not None and config_error is None:
             content = "rootdir" if self.kind == "lxc" else "images"
             try:
@@ -361,8 +376,13 @@ class ProxmoxRestorePreview:
             except httpx.HTTPError as e:
                 storages_error = str(e)
             try:
-                free_memory = int((await self._data(f"/nodes/{quote(self.node, safe='')}/status"))["memory"]["free"])
-            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                mem = (await self._data(f"/nodes/{quote(self.node, safe='')}/status"))["memory"]
+                # "available" counts memory the kernel can give back (page cache). Older Proxmox only has "free".
+                if mem.get("available") is not None:
+                    free_memory = int(mem["available"])
+                else:
+                    free_memory, memory_is_estimate = int(mem["free"]), True
+            except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
                 free_memory = None
         return build_preview(
             name=self.name,
@@ -375,5 +395,6 @@ class ProxmoxRestorePreview:
             storages_error=storages_error,
             free_memory=free_memory,
             has_ssh=self.has_ssh,
+            memory_is_estimate=memory_is_estimate,
             requested_storage=storage,
         )
