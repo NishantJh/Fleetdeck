@@ -174,8 +174,10 @@ Raspberry Pi OS), **dnf/yum**, **apk** (Alpine) and **pacman** (Arch).
   restarts, and while it runs the machine and its host are not updated or rebooted. The stack that runs
   the dashboard itself is shown but not updated from here (it would stop halfway); update it with
   `docker compose pull && docker compose up -d`. It needs nothing new on machines you already set up: the
-  dashboard's sudo rule already allows `docker`. Docker must be reachable as root (rootless Docker for a
-  normal user isn't supported).
+  dashboard's sudo rule already allows `docker`. Normal Docker is used as root. Rootless Docker (a user's own
+  daemon) is found by itself and run as that user, with their own `docker login` and files; a machine with both
+  shows both. Rootless Docker stops when its user logs out unless lingering is on: if it is set up but not
+  running, the Docker check says so and shows the fix (`loginctl enable-linger <user>`). Nothing is changed for you.
 * Select several rows and **Update selected** to do them in one go (`max_parallel` at a time,
   never two jobs on the same machine at once).
 
@@ -383,6 +385,10 @@ Open **Docker management** in a machine's More menu. It is one setting per machi
 | Dockhand | Saved Dockhand reports; fresh registry checks if allowed | Through Dockhand, if enabled for this machine |
 | Link to another manager | None | Opens the manager you name |
 | Off | None | None |
+
+**Docker user** (Fleetdeck and Monitor only): blank finds Docker by itself, root's first and any user's rootless
+Docker too. A user name uses only that user's rootless Docker; `root` only the system Docker. Stack updates go to
+the Docker that runs the stack. If two Dockers have a stack with the same name, only the system one is listed.
 
 *Monitor only* means the same thing here and in the machine menu: checked and reported, Fleetdeck installs nothing.
 The machine-level setting also blocks OS updates; the Docker one covers containers only. Choosing a manager never starts

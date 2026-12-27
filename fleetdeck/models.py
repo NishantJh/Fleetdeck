@@ -106,6 +106,9 @@ class DockerSettings(BaseModel):
     # Which known external manager runs the containers (see docker_management.EXTERNAL_MANAGERS);
     # None with mode "external" means a plain link to some other tool.
     manager: str | None = Field(None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    # Whose Docker Fleetdeck uses: "" finds it by itself (root's, else a user's rootless Docker, see
+    # stacks.docker_as_owner), "root" is the system Docker only, a user name is that user's rootless Docker.
+    docker_user: str = Field("", pattern=r"^([a-z_][a-z0-9_-]{0,31})?$")
 
     @field_validator("manager_name")
     @classmethod
@@ -214,6 +217,8 @@ class Stack(BaseModel):
     """A Docker Compose project found on a machine through its containers' compose labels."""
 
     name: str
+    # Whose Docker runs it: "" for the system Docker (root), else the user of a rootless Docker.
+    docker_user: str = ""
     working_dir: str = ""
     config_files: list[str] = Field(default_factory=list)
     services: list[StackService] = Field(default_factory=list)
