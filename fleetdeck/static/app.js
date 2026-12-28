@@ -138,9 +138,9 @@ function matchesKpi(v, filter) {
 const selectable = (v) => canUpgrade(v.target) && !v.check?.error && actionablePackages(v.check).length > 0 && !v.hidden && !v.blocked && !v.active_job && !v.monitor_only;
 const MONITOR_TIP = "Monitor only: checked and reported; Fleetdeck installs no updates. Reboots, backups and snapshots remain available.";
 const canReboot = (t) => canUpgrade(t) && !t.no_reboot;
-const BUSY = { start: "Booting up", upgrade: "Updating", check: "Checking", reboot: "Rebooting", rollback: "Rolling back", backup: "Backing up", stacks: "Checking containers", "stack-update": "Updating containers", "dockhand-update": "Updating containers" };
+const BUSY = { start: "Booting up", upgrade: "Updating", check: "Checking", reboot: "Rebooting", rollback: "Rolling back", backup: "Backing up", stacks: "Checking containers", "stack-update": "Updating containers", "dockhand-update": "Updating containers", "restore-test": "Testing restore" };
 // The same words for a job everywhere: its name in Activity, and in error messages.
-const JOB_LABEL = { start: "Boot up", upgrade: "OS update", check: "OS check", reboot: "Reboot", rollback: "Rollback", backup: "Backup", stacks: "Container check", "stack-update": "Container update", "dockhand-update": "Container update" };
+const JOB_LABEL = { start: "Boot up", upgrade: "OS update", check: "OS check", reboot: "Reboot", rollback: "Rollback", backup: "Backup", stacks: "Container check", "stack-update": "Container update", "dockhand-update": "Container update", "restore-test": "Restore test" };
 const JOB_STATUS = { queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed" };
 const jobLabel = (action) => JOB_LABEL[action] || action;
 const jobStatus = (status) => JOB_STATUS[status] || status;
@@ -539,7 +539,7 @@ function openMachineMenu(id, trigger) {
     (!containerOnly ? `<button data-docker-settings="${esc(id)}">${icon("settings")}Docker management</button>` : "") +
     (!containerOnly && canUpgrade(t) ? `<button data-cmd="${esc(id)}" title="${esc(v.update_command ? `Update runs: ${v.update_command}` : "Use the machine's own update command instead of the built-in OS upgrade")}">${icon("terminal")}Update command…</button>` : "") +
     (!containerOnly ? `<button data-monitor="${v.monitor_only ? "0" : "1"}" data-id="${esc(id)}" ${t.monitor_only ? "disabled" : ""} title="${t.monitor_only ? "Set to monitor only in configuration" : v.monitor_only ? "Allow OS and native container updates again" : "Keep checking; block OS and native container updates"}">${icon(v.monitor_only ? "download" : "eye")}${v.monitor_only ? "Allow updates" : "Monitor only"}</button>` : "") +
-    (!containerOnly && t.can_restore_test ? `<button data-restore-test="${esc(id)}" title="Preview a test restore of this guest's newest backup. Changes nothing.">${icon("backup")}Restore test preview…</button>` : "") +
+    (!containerOnly && t.can_restore_test ? `<button data-restore-test="${esc(id)}" title="Restore a copy of this guest's newest backup, check that it boots, then delete the copy.">${icon("backup")}Restore test…</button>` : "") +
     (!containerOnly && state.console?.enabled && !["stopped", "offline"].includes(t.status) ? `<button data-run="${esc(id)}">${icon("terminal")}Run command</button>` : "") +
     (containerOnly ? `<button data-open-docker="${esc(id)}" data-container-filter="all">${icon("list")}${!v.dockhand && !dockerEnabled(v) ? "View management details" : "View container details"}</button>` : `<button data-hide="${v.hidden ? "0" : "1"}" data-id="${esc(id)}">${icon(v.hidden ? "eye" : "eyeOff")}${v.hidden ? "Unhide machine" : "Hide machine"}</button>`);
   if (containerOnly && state.view === "containers") menu.innerHTML += `<button data-docker-settings="${esc(id)}">${icon("settings")}Docker management</button>`;
@@ -1470,6 +1470,7 @@ async function tick() {
   }
 }
 tick();
+window.addEventListener("fleetdeck:refresh", () => schedule(0));
 
 let dockhandUpdateOptions = [], dockhandUpdateRequest = 0;
 function selectedDockhandUpdates() {

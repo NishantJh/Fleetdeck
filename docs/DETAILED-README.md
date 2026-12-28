@@ -474,6 +474,20 @@ Proxmox names the same command. No force or skiplock option is ever sent.
 `FLEETDECK_DEMO=1 python -m fleetdeck` shows fake machines. `FLEETDECK_CONFIG=config.docker-demo.yaml python -m fleetdeck`
 adds a simulated Dockhand mapping that never contacts any server. Use separate demo state, never real credentials.
 
+## Restore test
+
+A backup you have never restored is a hope. **Restore test…** in a Proxmox guest's menu restores its newest backup
+to a new, unused ID (9900-9999), starts it, checks that it answers, and deletes it. The live guest is not touched.
+
+- The copy has **no network card**, so it can't clash with the live one. Folders mounted from the host, passthrough
+  disks, USB and PCI devices, hook scripts and raw LXC lines are left out.
+- A container passes when a command runs inside it. A VM passes when its guest agent answers; without the agent the
+  result only says it started. It does not prove your data is right.
+- It needs SSH to the node, room for the full disk size with 10% of the storage still free, and enough spare memory.
+  Privileged containers are not tested. It won't start while a backup of all guests is running or due within an hour.
+- The window shows each step as it happens. The test runs on the node, so it finishes and deletes the copy even if
+  Fleetdeck stops or you close the window.
+
 ## Services
 
 The **Services** view turns the last Docker check into a launchpad: one card per web UI, grouped by category

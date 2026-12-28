@@ -95,6 +95,10 @@ class ActionRequest(BaseModel):
     prune: bool = False
 
 
+class RestoreTestRequest(BaseModel):
+    storage: str | None = Field(None, max_length=100)
+
+
 class BackupPlaceRequest(BaseModel):
     target_id: str
     # The folder to always back up to; None goes back to the default place.
@@ -903,6 +907,18 @@ def create_app(
         if previewer is None:
             raise HTTPException(404, "restore test is only available for Proxmox guests")
         return await previewer.preview(storage)
+
+    @app.post("/api/targets/{target_id}/restore-test", status_code=202)
+    async def restore_test_run(target_id: str, req: RestoreTestRequest):
+        """Restore a copy of the guest's newest backup, boot it, check it and delete the copy."""
+        await inventory.refresh()
+        try:
+            job = await jobs.submit_restore_test(target_id, req.storage)
+        except KeyError:
+            raise HTTPException(404, "unknown target") from None
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"job": _light(job)}
 
     @app.get("/api/jobs")
     async def list_jobs(limit: int = Query(50, ge=1, le=500)):

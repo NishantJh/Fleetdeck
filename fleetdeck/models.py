@@ -54,7 +54,7 @@ class Target(BaseModel):
     can_snapshot: bool = False
     # A stopped, unprotected Proxmox guest; starting does not require guest execution.
     can_start: bool = False
-    # A Proxmox guest the Restore test preview works on (see restore_test.py).
+    # A Proxmox guest Restore test works on (see restore_test.py).
     can_restore_test: bool = False
     # A host the "Back up" button works on (see backup_runs.py).
     can_backup: bool = False
@@ -415,9 +415,31 @@ class ServicesView(BaseModel):
 
 
 JobAction = Literal[
-    "start", "check", "upgrade", "reboot", "rollback", "backup", "stacks", "stack-update", "dockhand-update"
+    "start",
+    "check",
+    "upgrade",
+    "reboot",
+    "rollback",
+    "backup",
+    "stacks",
+    "stack-update",
+    "dockhand-update",
+    "restore-test",
 ]
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
+
+
+class RestoreTestState(BaseModel):
+    """Where a restore test is and how it ended (see restore_run.py)."""
+
+    storage: str
+    step: str = "prepare"  # prepare, restore, isolate, boot, check, cleanup
+    copy_id: int | None = None
+    failed_step: str | None = None
+    result: str | None = None  # pass, partial, fail
+    result_note: str | None = None
+    cleanup: str | None = None  # done, failed
+    cleanup_note: str | None = None
 
 
 class Job(BaseModel):
@@ -439,6 +461,7 @@ class Job(BaseModel):
     # Stack update only: the Compose project to update, and whether to delete unused old images after.
     stack: str | None = None
     prune: bool = False
+    test: RestoreTestState | None = None
     status: JobStatus = "queued"
     created_at: datetime
     started_at: datetime | None = None

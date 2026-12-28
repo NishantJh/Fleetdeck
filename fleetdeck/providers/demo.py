@@ -12,7 +12,14 @@ from datetime import UTC, datetime, timedelta
 from .. import recreate
 from ..host_backups import NOT_SET_UP
 from ..models import BackupInfo, ExecResult, Target
-from ..restore_test import BackupRef, RestorePreview, build_preview
+from ..restore_test import (
+    BackupRef,
+    RestorePlan,
+    RestorePreview,
+    build_preview,
+    build_safe_config,
+    parse_config,
+)
 from ..stacks import SCAN_SCRIPT, US
 from ..updates import (
     BOOT_ID_SCRIPT,
@@ -320,11 +327,39 @@ _DEMO_CONFIGS = {
 }
 
 
+class DemoRestoreNode:
+    """Plays a restore test without a node: the same report lines the real script prints."""
+
+    async def run(self, script, on_line=None, timeout=0) -> ExecResult:
+        for line in (
+            "@@step prepare",
+            "@@id 9900",
+            "@@step restore",
+            "== Restoring the backup to the new ID 9900 (demo: nothing is restored)",
+            "restoring root filesystem ...",
+            "@@step isolate",
+            "== The copy has no network card and only its own disks",
+            "@@step boot",
+            "@@step check",
+            "@@result pass Restored, started and answered a command inside it",
+            "@@step cleanup",
+            "@@cleanup done The test copy 9900 was deleted",
+        ):
+            on_line("stdout", line)
+            await asyncio.sleep(0.8)
+        return ExecResult(rc=0, stdout="", stderr="")
+
+
 class DemoRestorePreview:
     """Canned Proxmox answers through the real preview logic."""
 
     def __init__(self, name: str, kind: str, backup: BackupRef | None, config: str | None):
         self.name, self.kind, self.backup, self.config = name, kind, backup, config
+        self.executor = DemoRestoreNode()
+
+    async def plan(self, storage: str | None = None) -> RestorePlan:
+        safe = build_safe_config(self.kind, parse_config(self.config or ""))
+        return RestorePlan(await self.preview(storage), 100, self.name, self.kind, "demo:backup", safe)
 
     async def preview(self, storage: str | None = None) -> RestorePreview:
         return build_preview(
