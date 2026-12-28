@@ -14,9 +14,6 @@ window.FleetdeckRestoreTest = (() => {
 
   function render(body, data, id, name, reload) {
     body.replaceChildren();
-    const verdict = make("div", { className: `rt-verdict ${data.can_run ? "ok" : "bad"}` },
-      data.can_run ? "A test restore could run" : "A test restore can't run yet");
-    body.append(verdict);
     if (data.blockers.length) body.append(list(data.blockers));
     if (data.notes.length) body.append(...section("Notes", list(data.notes)));
     if (data.backup) {
@@ -44,29 +41,59 @@ window.FleetdeckRestoreTest = (() => {
     }
   }
 
+  // The one line that says where the check stands: running, finished or failed.
+  function setStatus(status, state, title, detail, ...extra) {
+    status.className = `rt-verdict ${state}`;
+    status.replaceChildren(
+      ...(state === "busy" ? [make("span", { className: "spin", ariaHidden: "true" })] : []),
+      make("div", {}, make("div", {}, title), make("div", { className: "rt-detail" }, detail)),
+      ...extra);
+  }
+
   async function open(id, name) {
-    const body = make("div", { className: "rt-body" }, make("p", { className: "muted" }, "Reading the backup\u2026"));
+    const status = make("div", { role: "status" });
+    const body = make("div", { className: "rt-body" });
     const close = make("button", { value: "ok", className: "primary" }, "Close");
     const form = make("form", { method: "dialog" },
-      make("h3", {}, `Restore test: ${name}`),
-      make("p", { className: "muted" }, "Preview only. Nothing is restored, started or changed on Proxmox, and nothing is saved."),
-      body, make("menu", {}, close));
+      make("h3", {}, `Restore test preview: ${name}`),
+      make("p", { className: "muted" }, "Fleetdeck can't run a test restore yet. This window only checks what one would need. Nothing is restored, started or changed on Proxmox, and nothing is saved."),
+      status, body, make("menu", {}, close));
     const dialog = make("dialog", { className: "ui-dialog restore-test" }, form);
     const opener = document.activeElement;
     document.body.append(dialog);
     dialog.addEventListener("close", () => { dialog.remove(); if (opener?.isConnected) opener.focus({ preventScroll: true }); }, { once: true });
     dialog.showModal();
-    let seq = 0;
+    let seq = 0, timer;
+    dialog.addEventListener("close", () => clearInterval(timer), { once: true });
     const load = async (storage) => {
       const mine = ++seq;
+      clearInterval(timer);
+      const elapsed = make("span", { ariaHidden: "true" });
+      const started = Date.now();
+      timer = setInterval(() => { elapsed.textContent = ` ${Math.round((Date.now() - started) / 1000)} s`; }, 1000);
+      setStatus(status, "busy", "Checking the backup\u2026", "Reading from Proxmox. No restore is running.", elapsed);
+      body.setAttribute("aria-busy", "true");
+      let data, error;
       try {
         const q = storage ? `?storage=${encodeURIComponent(storage)}` : "";
         const res = await ui.check(await fetch(`/api/targets/${encodeURIComponent(id)}/restore-test${q}`));
-        const data = await res.json();
-        if (mine === seq) render(body, data, id, name, load);
+        data = await res.json();
       } catch (e) {
-        if (mine === seq) body.replaceChildren(make("p", {}, e.message));
+        error = e;
       }
+      if (mine !== seq) return;
+      clearInterval(timer);
+      body.removeAttribute("aria-busy");
+      if (error) {
+        body.replaceChildren();
+        const retry = make("button", { type: "button", onclick: () => load(storage) }, "Try again");
+        setStatus(status, "bad", "Check failed", `${error.message.replace(/\.$/, "")}. No restore was run.`, retry);
+        return;
+      }
+      setStatus(status, data.can_run ? "ok" : "bad",
+        data.can_run ? "Check finished: a test restore is possible" : "Check finished: a test restore isn't possible yet",
+        "No restore was run.");
+      render(body, data, id, name, load);
     };
     load();
   }

@@ -1639,6 +1639,10 @@ button.danger-text { color: var(--bad); }
 .restore-test .rt-verdict { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; padding: 10px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--panel-2); font-weight: 600; }
 .restore-test .rt-verdict.ok { border-color: var(--ok, #2e9d5b); }
 .restore-test .rt-verdict.bad { border-color: var(--bad, #d64545); }
+.restore-test .rt-verdict > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.restore-test .rt-verdict > .spin, .restore-test .rt-verdict > button { flex: none; }
+.restore-test .rt-detail { font-weight: 400; color: var(--muted); }
+.restore-test .rt-body[aria-busy="true"] { opacity: .5; pointer-events: none; }
 .restore-test ul { margin: 0 0 6px; }
 .restore-test .rt-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 .restore-test select { max-width: 100%; margin: 2px 0 6px; }
