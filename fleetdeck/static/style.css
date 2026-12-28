@@ -1646,4 +1646,14 @@ button.danger-text { color: var(--bad); }
 .restore-test ul { margin: 0 0 6px; }
 .restore-test .rt-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 .restore-test select { max-width: 100%; margin: 2px 0 6px; }
+.restore-test .rt-verdict.warn { border-color: var(--warn, #c98a1b); }
+.restore-test .rt-steps { list-style: none; padding: 0; margin: 0 0 6px; }
+.restore-test .rt-step { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+.restore-test .rt-step > :first-child { flex: none; width: 16px; text-align: center; }
+.restore-test .rt-step.todo { color: var(--muted); }
+.restore-test .rt-step.now { font-weight: 600; }
+.restore-test .rt-step.done .rt-mark { color: var(--ok, #2e9d5b); }
+.restore-test .rt-step.failed .rt-mark { color: var(--bad, #d64545); }
+.restore-test .rt-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.restore-test .rt-log { max-height: 180px; overflow: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .restore-test .rt-body { max-height: 60vh; overflow: auto; padding-right: 4px; }

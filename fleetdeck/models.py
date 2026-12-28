@@ -435,6 +435,7 @@ class RestoreTestState(BaseModel):
     storage: str
     step: str = "prepare"  # prepare, restore, isolate, boot, check, cleanup
     copy_id: int | None = None
+    failed_step: str | None = None
     result: str | None = None  # pass, partial, fail
     result_note: str | None = None
     cleanup: str | None = None  # done, failed

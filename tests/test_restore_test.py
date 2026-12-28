@@ -287,6 +287,7 @@ def test_markers_build_the_state_and_the_first_verdict_counts():
     ):
         assert apply_marker(state, line)
     assert (state.step, state.copy_id, state.result_note, state.cleanup) == ("boot", 9900, "It did not start", "done")
+    assert state.failed_step == "boot"
 
 
 def test_backup_busy():

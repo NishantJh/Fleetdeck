@@ -225,6 +225,8 @@ def apply_marker(state: RestoreTestState, line: str) -> bool:
             # The first verdict is the one that counts: cleanup adds a generic one if none was given.
             if state.result is None:
                 state.result, state.result_note = value, note
+                if value == "fail":
+                    state.failed_step = state.step
         elif key == "cleanup" and value in ("done", "failed"):
             state.cleanup, state.cleanup_note = value, note
     return True
