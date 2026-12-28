@@ -86,7 +86,7 @@ window.FleetdeckRestoreTest = (() => {
     body.replaceChildren(
       make("p", { className: "muted" }, t.copy_id ? `Test copy: ID ${t.copy_id} on ${t.storage}` : `Restoring to ${t.storage}`),
       make("ul", { className: "rt-steps" }, ...rows),
-      make("h4", {}, "Output"), out);
+      ...(job.log.length ? [make("h4", {}, "Output"), out] : []));
     out.scrollTop = out.scrollHeight;
   }
 

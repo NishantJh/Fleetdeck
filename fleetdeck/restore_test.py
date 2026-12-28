@@ -1,4 +1,4 @@
-"""Restore test, step 1: a preview of what a test restore of a Proxmox guest would do.
+"""Restore test, the check before a run: what a test restore of a Proxmox guest would do.
 
 The run itself is in restore_run.py.
 
