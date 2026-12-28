@@ -46,8 +46,35 @@ def _restore_command(plan: RestorePlan, storage: str) -> str:
     disks = " ".join(_disk_arg(storage, d) for d in plan.safe.disks)
     return (
         f'pct restore "$ID" {vol} --storage {storage} {disks} --unprivileged 1 --onboot 0 '
-        f'--memory {plan.safe.memory_mb} --swap 0 --tags {TAG} --bwlimit {BWLIMIT_KIB}'
+        f"--memory {plan.safe.memory_mb} --swap 0 --tags {TAG} --bwlimit {BWLIMIT_KIB}"
     )
+
+
+def _check_block(plan: RestorePlan) -> str:
+    """How the started copy is checked: a command inside a container, the guest agent inside a VM."""
+    if plan.kind == "lxc":
+        return """n=0
+while [ $n -lt 30 ]; do
+  timeout 10 pct exec "$ID" -- true >/dev/null 2>&1 && { up=1; break; }
+  sleep 2; n=$((n+1))
+done
+sleep 10
+{ [ -n "$up" ] && pct status "$ID" | grep -q running; } || fail "It started but did not answer a command inside it"
+result pass "Restored, started and answered a command inside it"
+"""
+    if plan.safe.has_agent:
+        return f"""end=$(($(date +%s) + {BOOT_TIMEOUT}))
+while [ "$(date +%s)" -lt $end ]; do
+  qm agent "$ID" ping >/dev/null 2>&1 && {{ up=1; break; }}
+  sleep 5
+done
+[ -n "$up" ] || fail "It started but its guest agent did not answer"
+result pass "Restored, started and its guest agent answered"
+"""
+    return """sleep 30
+qm status "$ID" | grep -q running || fail "It stopped again right after starting"
+result partial "Restored and started. It has no guest agent, so nothing inside could be checked"
+"""
 
 
 def build_script(plan: RestorePlan, storage: str, run_id: str) -> str:
@@ -62,7 +89,6 @@ def build_script(plan: RestorePlan, storage: str, run_id: str) -> str:
     plain = "|".join(k for k in SAFE_KEYS[plan.kind] if k != "boot")
     name_key = "hostname" if lxc else "name"
     name = "fdtest-" + (re.sub(r"[^A-Za-z0-9-]+", "-", plan.name).strip("-")[:50] or str(plan.vmid))
-    has_agent = "1" if plan.safe.has_agent else ""
     return f"""
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 export LC_ALL=C
@@ -79,7 +105,8 @@ volumes() {{ pvesm list {storage} --vmid "$1" 2>/dev/null | awk 'NR>1 {{print $1
 # Deletes one test copy. The caller has already made sure it is ours.
 destroy() {{
   d_tool=$1; d_id=$2; d_conf=$3
-  owned=$(awk -F': ' '/^\\[/ {{exit}} {{print $2}}' "$d_conf" | cut -d, -f1 | grep -E "^[^/]+:(.*/)?(vm|subvol|base)-$d_id-")
+  values=$(awk -F': ' '/^\\[/ {{exit}} {{print $2}}' "$d_conf" | cut -d, -f1)
+  owned=$(echo "$values" | grep -E "^[^/]+:(.*/)?(vm|subvol|base)-$d_id-")
   $d_tool unlock "$d_id" >/dev/null 2>&1
   $d_tool stop "$d_id" >/dev/null 2>&1
   $d_tool destroy "$d_id" 2>&1
@@ -179,28 +206,7 @@ timeout {BOOT_TIMEOUT} {tool} start "$ID" 2>&1 || fail "The copy did not start"
 
 step check
 up=
-if [ {tool} = pct ]; then
-  n=0
-  while [ $n -lt 30 ]; do
-    timeout 10 pct exec "$ID" -- true >/dev/null 2>&1 && {{ up=1; break; }}
-    sleep 2; n=$((n+1))
-  done
-  sleep 10
-  [ -n "$up" ] && pct status "$ID" | grep -q running || fail "It started but did not answer a command inside it"
-  result pass "Restored, started and answered a command inside it"
-elif [ -n "{has_agent}" ]; then
-  end=$(($(date +%s) + {BOOT_TIMEOUT}))
-  while [ "$(date +%s)" -lt $end ]; do
-    qm agent "$ID" ping >/dev/null 2>&1 && {{ up=1; break; }}
-    sleep 5
-  done
-  [ -n "$up" ] || fail "It started but its guest agent did not answer"
-  result pass "Restored, started and its guest agent answered"
-else
-  sleep 30
-  qm status "$ID" | grep -q running || fail "It stopped again right after starting"
-  result partial "Restored and started. It has no guest agent, so nothing inside could be checked"
-fi
+{_check_block(plan)}
 """
 
 

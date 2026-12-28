@@ -1,5 +1,7 @@
 """Restore test, step 1: a preview of what a test restore of a Proxmox guest would do.
 
+The run itself is in restore_run.py.
+
 Read-only. Only GET calls to the Proxmox API, no SSH, no job, nothing is written or started. The pure
 functions come first: they turn a backup's guest config into the "safe copy" config (a safe list; every
 other line is dropped and shown with a reason) and decide if the test could run. The class at the bottom
@@ -62,6 +64,7 @@ class Disk(BaseModel):
     key: str
     storage: str
     size_bytes: int | None
+    mount: str | None = None  # container mount point
 
 
 class StorageChoice(BaseModel):
@@ -119,6 +122,18 @@ class SafeConfig:
     memory_capped_from_mb: int | None = None
 
 
+@dataclass
+class RestorePlan:
+    """What a run needs, beyond what the preview shows. Stays on the server."""
+
+    preview: RestorePreview
+    vmid: int
+    name: str
+    kind: str
+    volid: str
+    safe: SafeConfig
+
+
 def parse_config(text: str) -> dict[str, str]:
     """`key: value` lines of the guest's own section. Comments and snapshot sections are ignored."""
     conf: dict[str, str] = {}
@@ -168,7 +183,8 @@ def build_safe_config(kind: str, conf: dict[str, str]) -> SafeConfig:
                 dropped.append(Dropped(key=key, reason="not part of the backup, so it can't come back"))
             else:
                 storage = first.partition(":")[0]
-                disks.append(Disk(key=key, storage=storage, size_bytes=_size_bytes(options.get("size"))))
+                size = _size_bytes(options.get("size"))
+                disks.append(Disk(key=key, storage=storage, size_bytes=size, mount=options.get("mp")))
         else:
             dropped.append(Dropped(key=key, reason=_drop_reason(key)))
     memory = int(kept["memory"]) if kept.get("memory", "").isdigit() else 512
@@ -235,6 +251,7 @@ def build_preview(
     free_memory: int | None,
     has_ssh: bool,
     memory_is_estimate: bool = False,
+    busy: str | None = None,
     requested_storage: str | None = None,
 ) -> RestorePreview:
     blockers: list[str] = []
@@ -243,6 +260,8 @@ def build_preview(
     safe = SafeConfig({}, [], [])
     if not has_ssh:
         blockers.append("this node has no SSH settings, and the test runs over SSH")
+    if busy:
+        blockers.append(busy)
     if backup is None:
         blockers.append(backup_note or "no backup of this guest was found")
     elif backup.verified is False:
@@ -329,7 +348,28 @@ def build_preview(
 
 
 class RestorePreviewer(Protocol):
+    executor: object  # runs a script on the guest's node, or None without SSH
+
     async def preview(self, storage: str | None = None) -> RestorePreview: ...
+
+    async def plan(self, storage: str | None = None) -> RestorePlan: ...
+
+
+BACKUP_SOON = 3600  # seconds: no test this close to a backup job that would take the copy along
+
+
+def backup_busy(tasks: list[dict], jobs: list[dict], now: float) -> str | None:
+    """Why a test copy could end up in a backup right now, if it could."""
+    if any(t.get("type") == "vzdump" and not t.get("endtime") for t in tasks):
+        return "a backup is running on this node, try again when it has finished"
+    for job in jobs:
+        # Only jobs that pick up every guest (or a whole pool) could include a new ID.
+        if str(job.get("enabled", 1)) == "0" or not (job.get("all") or job.get("pool")):
+            continue
+        due = job.get("next-run")
+        if due and 0 <= float(due) - now < BACKUP_SOON:
+            return "a backup job of all guests starts within the hour, try again after it"
+    return None
 
 
 BackupFinder = Callable[[], Awaitable[tuple[BackupRef | None, str | None]]]
@@ -345,20 +385,31 @@ class ProxmoxRestorePreview:
         kind: str,
         vmid: int,
         name: str,
-        has_ssh: bool,
+        executor: object,
         find_backup: BackupFinder,
     ):
         if kind not in ("lxc", "qemu"):
             raise ValueError("only Proxmox VMs and LXCs can be restore-tested")
         self.client, self.node, self.kind, self.vmid = client, node, kind, vmid
-        self.name, self.has_ssh, self.find_backup = name, has_ssh, find_backup
+        self.name, self.executor, self.find_backup = name, executor, find_backup
 
     async def _data(self, path: str, **params):
         r = await self.client.get(path, params=params)
         r.raise_for_status()
         return r.json()["data"]
 
+    async def _busy(self) -> str | None:
+        try:
+            tasks = await self._data(f"/nodes/{quote(self.node, safe='')}/tasks", source="active")
+            jobs = await self._data("/cluster/backup")
+            return backup_busy(tasks, jobs, datetime.now().timestamp())
+        except (httpx.HTTPError, TypeError, ValueError, AttributeError) as e:
+            return f"could not check for running backups: {e}"
+
     async def preview(self, storage: str | None = None) -> RestorePreview:
+        return (await self.plan(storage)).preview
+
+    async def plan(self, storage: str | None = None) -> RestorePlan:
         backup, note = await self.find_backup()
         node = (backup.node if backup else None) or self.node
         config_text = config_error = None
@@ -392,7 +443,10 @@ class ProxmoxRestorePreview:
                     free_memory, memory_is_estimate = int(mem["free"]), True
             except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
                 free_memory = None
-        return build_preview(
+        busy = await self._busy() if backup is not None and config_error is None else None
+        if backup is not None and backup.node and backup.node != self.node:
+            busy = f"the newest backup is on local storage of node {backup.node}, not on this guest's node"
+        preview = build_preview(
             name=self.name,
             kind=self.kind,
             backup=backup,
@@ -402,7 +456,12 @@ class ProxmoxRestorePreview:
             storages_raw=storages_raw,
             storages_error=storages_error,
             free_memory=free_memory,
-            has_ssh=self.has_ssh,
+            has_ssh=self.executor is not None,
+            busy=busy,
             memory_is_estimate=memory_is_estimate,
             requested_storage=storage,
         )
+        safe = SafeConfig({}, [], [])
+        if isinstance(config_text, str):
+            safe = build_safe_config(self.kind, parse_config(config_text))
+        return RestorePlan(preview, self.vmid, self.name, self.kind, backup.volid if backup else "", safe)

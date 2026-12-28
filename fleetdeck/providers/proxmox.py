@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ from ..executors import DEFAULT_TIMEOUT, LineCallback, PctExecutor, PveAgentExec
 from ..host_backups import HostBackups
 from ..models import BackupInfo, CheckResult, ExecResult, Package, Target
 from ..power import ProxmoxGuestPower
+from ..restore_run import TAG as RESTORE_TAG
 from ..restore_test import BackupRef, ProxmoxRestorePreview
 from ..snapshots import PveSnapshots
 from ..tls import PinnedTransport
@@ -150,11 +152,20 @@ class PveNodeExecutor:
         )
 
 
+def _is_test_copy(guest: dict) -> bool:
+    """A restore test's copy: it lives for minutes and is not one of the user's machines."""
+    return RESTORE_TAG in re.split(r"[;, ]", str(guest.get("tags") or ""))
+
+
 def _vm_needs_blocker_check(vm: dict, cfg) -> bool:
     """A running, unprotected VM that discover() will check for guest-agent problems."""
     vmid = int(vm["vmid"])
     return (
-        vm.get("status") == "running" and vmid not in cfg.exclude and not vm.get("template") and vmid not in cfg.protect
+        not _is_test_copy(vm)
+        and vm.get("status") == "running"
+        and vmid not in cfg.exclude
+        and not vm.get("template")
+        and vmid not in cfg.protect
     )
 
 
@@ -345,8 +356,10 @@ class ProxmoxProvider:
             note=index.note,
         )  # fmt: skip
 
-    def _restore_preview(self, node: str, kind: str, vmid: int, name: str, has_ssh: bool) -> ProxmoxRestorePreview:
-        return ProxmoxRestorePreview(self.client, node, kind, vmid, name, has_ssh, lambda: self._latest_backup(vmid))
+    def _restore_preview(
+        self, node: str, kind: str, vmid: int, name: str, ssh: SSHExecutor | None
+    ) -> ProxmoxRestorePreview:
+        return ProxmoxRestorePreview(self.client, node, kind, vmid, name, ssh, lambda: self._latest_backup(vmid))
 
     async def discover(self) -> Discovered:
         found: Discovered = []
@@ -406,7 +419,7 @@ class ProxmoxProvider:
 
             for ct in await self._get(f"/nodes/{nname}/lxc"):
                 vmid = int(ct["vmid"])
-                if vmid in self.cfg.exclude:
+                if vmid in self.cfg.exclude or _is_test_copy(ct):
                     continue
                 running = ct.get("status") == "running"
                 updatable = running and ssh is not None
@@ -439,7 +452,7 @@ class ProxmoxProvider:
                 if t.can_snapshot:
                     snapshots[t.id] = PveSnapshots(self.client, nname, "lxc", vmid)
                 if not ct.get("template"):
-                    previews[t.id] = self._restore_preview(nname, "lxc", vmid, t.name, ssh is not None)
+                    previews[t.id] = self._restore_preview(nname, "lxc", vmid, t.name, ssh)
                 found.append((t, PctExecutor(ssh, vmid) if ssh else None))  # type: ignore[arg-type]
 
             vms = await self._get(f"/nodes/{nname}/qemu")
@@ -461,7 +474,7 @@ class ProxmoxProvider:
             )
             for vm in vms:
                 vmid = int(vm["vmid"])
-                if vmid in self.cfg.exclude or vm.get("template"):
+                if vmid in self.cfg.exclude or vm.get("template") or _is_test_copy(vm):
                     continue
                 running = vm.get("status") == "running"
                 note = None if running else "not running"
@@ -493,7 +506,7 @@ class ProxmoxProvider:
                     power[t.id] = ProxmoxGuestPower(self.client, nname, "qemu", vmid)
                 if t.can_snapshot:
                     snapshots[t.id] = PveSnapshots(self.client, nname, "qemu", vmid)
-                previews[t.id] = self._restore_preview(nname, "qemu", vmid, t.name, ssh is not None)
+                previews[t.id] = self._restore_preview(nname, "qemu", vmid, t.name, ssh)
                 found.append((t, PveAgentExecutor(self.client, nname, vmid)))
             if protected_here:
                 host.no_reboot = f"runs protected guest {', '.join(protected_here)}; reboot it from the Proxmox UI"

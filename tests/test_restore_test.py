@@ -1,3 +1,4 @@
+import time
 from datetime import UTC, datetime
 
 import httpx
@@ -6,10 +7,14 @@ from fastapi.testclient import TestClient
 
 from fleetdeck.app import create_app
 from fleetdeck.config import AppConfig
+from fleetdeck.models import RestoreTestState
+from fleetdeck.restore_run import TAG, apply_marker, build_script
 from fleetdeck.restore_test import (
     GIB,
     BackupRef,
     ProxmoxRestorePreview,
+    RestorePlan,
+    backup_busy,
     build_preview,
     build_safe_config,
     parse_config,
@@ -163,7 +168,7 @@ async def _previewer(handler, backup=REF, has_ssh=True):
         return backup, None
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://pve:8006/api2/json")
-    return ProxmoxRestorePreview(client, "pve", "lxc", 100, "web", has_ssh, find)
+    return ProxmoxRestorePreview(client, "pve", "lxc", 100, "web", object() if has_ssh else None, find)
 
 
 async def test_preview_uses_only_get_calls():
@@ -175,6 +180,8 @@ async def test_preview_uses_only_get_calls():
             "/api2/json/nodes/pve/vzdump/extractconfig": LXC,
             "/api2/json/nodes/pve/storage": STORAGES,
             "/api2/json/nodes/pve/status": {"memory": {"free": 8 * GIB}},
+            "/api2/json/nodes/pve/tasks": [],
+            "/api2/json/cluster/backup": [],
         }[req.url.path]
         return httpx.Response(200, json={"data": data})
 
@@ -190,6 +197,8 @@ async def _mem_preview(memory: dict):
             "/api2/json/nodes/pve/vzdump/extractconfig": LXC,
             "/api2/json/nodes/pve/storage": STORAGES,
             "/api2/json/nodes/pve/status": {"memory": memory},
+            "/api2/json/nodes/pve/tasks": [],
+            "/api2/json/cluster/backup": [],
         }[req.url.path]
         return httpx.Response(200, json={"data": data})
 
@@ -237,3 +246,71 @@ def test_demo_route_previews_guests_only():
 @pytest.mark.parametrize("bad", ["", "x"])
 def test_unreadable_config_text_is_not_a_crash(bad):
     assert not preview(config=bad).can_run
+
+
+def _plan(kind="lxc", config=LXC, name="web"):
+    safe = build_safe_config(kind, parse_config(config))
+    return RestorePlan(preview(kind, config), 100, name, kind, "pbs:backup/ct/100/x", safe)
+
+
+def test_lxc_script_names_the_disks_so_bind_mounts_stay_out():
+    script = build_script(_plan(), "big", "abc123")
+    restore = next(line for line in script.splitlines() if "pct restore" in line)
+    assert "--rootfs big:8" in restore and "--mp1 big:30,mp=/data" in restore
+    assert "--mp0" not in restore and "--mp2" not in restore and "/mnt/media" not in script
+    assert "--onboot 0" in restore and f"--tags {TAG}" in restore and "--swap 0" in restore
+    assert "hunter2" not in script and "--destroy-unreferenced-disks" not in script
+
+
+def test_vm_script_restores_and_checks_the_agent():
+    script = build_script(_plan("qemu", VM), "big", "abc123")
+    assert 'qmrestore pbs:backup/ct/100/x "$ID" --storage big --unique 1' in script
+    assert "qm agent" in script and "pct " not in script
+
+
+def test_script_refuses_odd_input():
+    with pytest.raises(ValueError):
+        build_script(_plan(config=LXC.replace("mp=/data", "mp=/da ta;x")), "big", "abc123")
+    with pytest.raises(ValueError):
+        build_script(_plan(), "big;reboot", "abc123")
+
+
+def test_markers_build_the_state_and_the_first_verdict_counts():
+    state = RestoreTestState(storage="big")
+    assert not apply_marker(state, "restoring ...")
+    for line in (
+        "@@step boot",
+        "@@id 9900",
+        "@@result fail It did not start",
+        "@@result fail stopped",
+        "@@cleanup done ok",
+    ):
+        assert apply_marker(state, line)
+    assert (state.step, state.copy_id, state.result_note, state.cleanup) == ("boot", 9900, "It did not start", "done")
+
+
+def test_backup_busy():
+    assert "running" in backup_busy([{"type": "vzdump"}], [], 1000)
+    assert backup_busy([], [{"all": 1, "next-run": 1600}], 1000)
+    assert backup_busy([], [{"all": 1, "next-run": 9000}, {"vmid": "100", "next-run": 1100}], 1000) is None
+    assert backup_busy([], [{"all": 1, "enabled": 0, "next-run": 1100}], 1000) is None
+
+
+def test_demo_route_runs_a_test_to_the_end():
+    with TestClient(create_app(AppConfig(demo=True))) as client:
+        client.headers["origin"] = "http://testserver"
+        targets = {t["target"]["name"]: t["target"] for t in client.get("/api/targets").json()["targets"]}
+        url = f"/api/targets/{targets['pihole']['id']}/restore-test"
+        res = client.post(url, json={})
+        assert res.status_code == 202, res.text
+        job_id = res.json()["job"]["id"]
+        assert client.post(url, json={}).json()["job"]["id"] == job_id  # a second click starts nothing
+        deadline = time.monotonic() + 30
+        while (job := client.get(f"/api/jobs/{job_id}").json())["status"] in ("queued", "running"):
+            assert time.monotonic() < deadline
+            time.sleep(0.2)
+        assert job["status"] == "succeeded", job
+        assert job["test"]["result"] == "pass" and job["test"]["cleanup"] == "done"
+        assert not any(line.startswith("@@") for line in job["log"])
+        blocked = f"/api/targets/{targets['docker-vm']['id']}/restore-test"
+        assert client.post(blocked, json={}).status_code == 409

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import detached, recreate
+from . import detached, recreate, restore_run
 from .backup_runs import DASHBOARD
 from .docker_management import external_settings
 from .executors import Unreachable
@@ -21,6 +21,7 @@ from .models import (
     ExecResult,
     Job,
     JobAction,
+    RestoreTestState,
     Stack,
     StackService,
     StacksResult,
@@ -72,7 +73,9 @@ REBOOT_POLL = 5.0
 # the re-check after a reboot is retried this many times before it is reported as failed.
 RECHECK_TRIES = 6
 # What a guest can be doing that stops its host from being updated or rebooted.
-GUEST_ACTIONS_BLOCKING_HOST = ("start", "upgrade", "stack-update", "dockhand-update", "reboot", "rollback")
+GUEST_ACTIONS_BLOCKING_HOST = (
+    "start", "upgrade", "stack-update", "dockhand-update", "reboot", "rollback", "restore-test",
+)  # fmt: skip
 # What a monitor-only machine never runs: installing OS, app or Docker updates.
 UPDATES = ("upgrade", "stack-update")
 
@@ -159,6 +162,8 @@ class JobManager:
         self.registry: RegistryClient | None = None
         self._target_locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
+        # Job id -> (node executor, script) of restore tests that have not started yet.
+        self._restore_scripts: dict[str, tuple[object, str]] = {}
         # Hosts that are rebooting, or waiting for their guests' jobs so they can reboot.
         self._rebooting: set[str] = set()
         # Ids of jobs that are only waiting for a guest's update to finish (not working on their machine).
@@ -420,6 +425,8 @@ class JobManager:
         prune: bool = False,
         security_only: bool = False,
     ) -> Job:
+        if action == "restore-test":
+            raise ValueError("Use the restore test endpoint")
         if action == "dockhand-update":
             raise ValueError("Use the confirmed Dockhand update endpoint")
         target, executor = self.inventory.get(target_id)
@@ -476,6 +483,101 @@ class JobManager:
         self._evict()
         self._start(job)
         return job
+
+    async def submit_restore_test(self, target_id: str, storage: str | None = None) -> Job:
+        """Checks everything again, then restores a copy of the guest on its node (see restore_run.py)."""
+        target, _ = self.inventory.get(target_id)
+        previewer = self.inventory.restore_previews.get(target_id)
+        if previewer is None:
+            raise ValueError(f"{target.name}: restore test is only available for Proxmox guests")
+        plan = await previewer.plan(storage)
+        preview = plan.preview
+        if not preview.can_run:
+            raise ValueError(f"{target.name}: {'; '.join(preview.blockers)}")
+        # No await from here on, so two clicks can't both pass these checks.
+        if active := self.active_job(target_id):
+            if active.action == "restore-test":
+                return active
+            raise ValueError(f"{target.name}: busy with another job, wait for it to finish")
+        host_id = self._host_id(target)
+        if host_id:
+            if host_id in self._rebooting or self.active_job(host_id):
+                raise ValueError(f"{target.name}: its host {target.parent} is busy, wait for it to finish")
+            if any(j.action == "restore-test" for j in self._guest_jobs(self.inventory.targets[host_id][0])):
+                raise ValueError(f"{target.name}: another restore test is running on {target.parent}")
+        job = Job(
+            id=uuid.uuid4().hex[:12],
+            target_id=target_id,
+            target_name=target.name,
+            action="restore-test",
+            test=RestoreTestState(storage=preview.storage),
+            created_at=_now(),
+        )
+        script = restore_run.build_script(plan, preview.storage, job.id)
+        self._restore_scripts[job.id] = (previewer.executor, script)
+        self.jobs[job.id] = job
+        self._save_job(job)
+        self._evict()
+        self._start(job)
+        return job
+
+    async def _restore_test(self, job: Job, executor, on_line) -> None:
+        """Runs (or, after a restart, follows) the test script and turns its ``@@`` lines into the job's state."""
+        script = self._restore_scripts.pop(job.id, (None, None))[1]
+
+        def line_in(stream: str, line: str) -> None:
+            if restore_run.apply_marker(job.test, line):
+                self._save_job(job)
+            else:
+                on_line(stream, line)
+
+        if not getattr(executor, "detached", False):
+            await executor.run(script, line_in, UPGRADE_TIMEOUT)
+        else:
+            if job.remote is None:
+                job.remote, job.remote_offset = job.id, 0
+                self._save_job(job)
+                try:
+                    await detached.start(executor, job.remote, script)
+                except detached.NotStarted:
+                    job.remote = None
+                    raise
+                job.log.append("== Running on the node: it finishes and cleans up even if the dashboard stops")
+            carry = ""
+
+            def on_output(text: str, offset: int) -> None:
+                nonlocal carry
+                *lines, carry = (carry + text).split("\n")
+                for line in lines:
+                    line_in("stdout", line.rstrip("\r"))
+                job.remote_offset = max(job.remote_offset, offset - len(carry.encode()))
+                self._save_job(job)
+
+            await detached.follow(executor, job.remote, job.remote_offset, on_output, UPGRADE_TIMEOUT)
+            if carry:
+                line_in("stdout", carry)
+            run_id, job.remote = job.remote, None
+            await detached.cleanup(executor, run_id)
+        state = job.test
+        problems = []
+        if state.result not in ("pass", "partial"):
+            problems.append(state.result_note or "the test did not report a result")
+        if state.cleanup != "done":
+            problems.append(state.cleanup_note or "it is unknown whether the test copy was deleted")
+        if problems:
+            raise RuntimeError(". ".join(problems))
+        job.log.append(f"== {state.result_note}")
+
+    async def _find_previewer(self, job: Job):
+        deadline = time.monotonic() + RESUME_WAIT
+        while True:
+            previewer = self.inventory.restore_previews.get(job.target_id)
+            if previewer is not None and previewer.executor is not None:
+                return previewer
+            if time.monotonic() > deadline:
+                raise RuntimeError("after the dashboard restarted, this guest's node can't be reached over SSH")
+            await self.inventory.refresh(force=True)
+            await asyncio.sleep(RESUME_POLL)
 
     def submit_dockhand_update(self, target_id: str, operation) -> Job:
         """External deployment uses normal job history/locks but is NEVER replayed on restart."""
@@ -544,6 +646,13 @@ class JobManager:
                     job.log.append(line if stream == "stdout" else f"! {line}")
 
             try:
+                if resume and job.action == "restore-test":
+                    job.log.append("== Dashboard restarted; picking this job up again")
+                    async with slot.released():
+                        previewer = await self._find_previewer(job)
+                    await self._restore_test(job, previewer.executor, on_line)
+                    job.status = "succeeded"
+                    return
                 if resume:
                     job.log.append("== Dashboard restarted; picking this job up again")
                     self._ensure_docker_action(job.target_id, job.action)
@@ -558,7 +667,9 @@ class JobManager:
                     target, executor = self.inventory.get(job.target_id)
                 except KeyError:
                     raise RuntimeError("target no longer exists") from None
-                if job.action == "start":
+                if job.action == "restore-test":
+                    node = self._restore_scripts[job.id][0]
+                elif job.action == "start":
                     self._ensure_can_start(target)
                 elif job.action == "rollback":
                     _ensure_can_roll_back(target, self.inventory.snapshots.get(job.target_id))
@@ -570,7 +681,9 @@ class JobManager:
                     self._ensure_updates_allowed(target, job.action)
                 if job.action in ("upgrade", "reboot"):
                     await self._wait_unblocked(job, target, slot)
-                if job.action == "start":
+                if job.action == "restore-test":
+                    await self._restore_test(job, node, on_line)
+                elif job.action == "start":
                     job.log.append(f"== Starting {target.name} through Proxmox")
                     try:
                         await self.inventory.power[target.id].start()
@@ -1106,6 +1219,8 @@ class JobManager:
             return None
         names = {t.id: t.name for t, _ in self.inventory.targets.values()}
         who = ", ".join(sorted({names.get(j.target_id, j.target_name) for j in busy}))
+        if all(j.action == "restore-test" for j in busy):
+            return f"waiting for the restore test of {who} to finish"
         return f"waiting for {who} to finish updating"
 
     def _guest_jobs(self, host: Target) -> list[Job]:
